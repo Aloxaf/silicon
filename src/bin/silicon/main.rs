@@ -2,21 +2,18 @@
 extern crate anyhow;
 
 use anyhow::Error;
-use image::DynamicImage;
+use image::{DynamicImage, RgbaImage};
 use std::env;
 use structopt::StructOpt;
 use syntect::easy::HighlightLines;
 use syntect::util::LinesWithEndings;
-#[cfg(target_os = "windows")]
-use {
-    clipboard_win::{formats, Clipboard, Setter},
-    image::ImageFormat,
-};
-#[cfg(target_os = "macos")]
-use {image::ImageFormat, pasteboard::Pasteboard};
 
 #[cfg(target_os = "linux")]
-use {image::ImageFormat, std::process::Command};
+use {
+    image::ImageFormat,
+    std::io::{Cursor, Write},
+    std::process::{Command, Stdio},
+};
 
 mod config;
 use crate::config::{config_file, get_args_from_config_file, Config};
@@ -24,78 +21,70 @@ use silicon::assets::HighlightingAssets;
 use silicon::directories::PROJECT_DIRS;
 
 #[cfg(target_os = "linux")]
-pub fn dump_image_to_clipboard(image: &DynamicImage) -> Result<(), Error> {
-    use std::io::{Cursor, Write};
-
-    match std::env::var(r#"XDG_SESSION_TYPE"#).ok() {
-        Some(x) if x == "wayland" => {
-            let mut command = Command::new("wl-copy")
-                .args(["--type", "image/png"])
-                .stdin(std::process::Stdio::piped())
-                .spawn()?;
-
-            let mut cursor = Cursor::new(Vec::new());
-            image.write_to(&mut cursor, ImageFormat::Png)?;
-
-            {
-                let stdin = command.stdin.as_mut().unwrap();
-                stdin.write_all(cursor.get_ref())?;
-            }
-
-            command
-                .wait()
-                .map_err(|e| format_err!("Failed to copy image to clipboard: {}", e))?;
-        }
-        _ => {
-            let mut temp = tempfile::NamedTempFile::new()?;
-            image.write_to(&mut temp, ImageFormat::Png)?;
-
-            Command::new(r#"xclip"#)
-                .args([
-                    "-sel",
-                    "clip",
-                    "-t",
-                    "image/png",
-                    temp.path().to_str().unwrap(),
-                ])
-                .status()
-                .map_err(|e| format_err!("Failed to copy image to clipboard: {} (Tip: do you have xclip installed ?)", e))?;
-        }
+pub fn dump_image_to_clipboard(image: RgbaImage) -> Result<(), Error> {
+    let is_wayland = std::env::var("XDG_SESSION_TYPE").ok().as_deref() == Some("wayland");
+    let (program, args, tip): (&str, &[&str], &str) = if is_wayland {
+        (
+            "wl-copy",
+            &["--type", "image/png"],
+            " (Tip: do you have wl-copy installed ?)",
+        )
+    } else {
+        (
+            "xclip",
+            &["-sel", "clip", "-t", "image/png"],
+            " (Tip: do you have xclip installed ?)",
+        )
     };
-    Ok(())
-}
 
-#[cfg(target_os = "macos")]
-pub fn dump_image_to_clipboard(image: &DynamicImage) -> Result<(), Error> {
-    let mut temp = tempfile::NamedTempFile::new()?;
-    image.write_to(&mut temp, ImageFormat::Png)?;
-    unsafe {
-        Pasteboard::Image.copy(temp.path().to_str().unwrap());
+    let mut cursor = Cursor::new(Vec::new());
+    image.write_to(&mut cursor, ImageFormat::Png)?;
+
+    let mut command = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format_err!("Failed to copy image to clipboard: {}{}", e, tip))?;
+
+    {
+        let mut stdin = command.stdin.take().unwrap();
+        stdin.write_all(cursor.get_ref())?;
     }
+
+    let status = command
+        .wait()
+        .map_err(|e| format_err!("Failed to copy image to clipboard: {}", e))?;
+    if !status.success() {
+        return Err(format_err!(
+            "Failed to copy image to clipboard: {} exited with {}",
+            program,
+            status
+        ));
+    }
+
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-pub fn dump_image_to_clipboard(image: &DynamicImage) -> Result<(), Error> {
-    let mut temp = std::io::Cursor::new(Vec::new());
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn dump_image_to_clipboard(image: RgbaImage) -> Result<(), Error> {
+    let (width, height) = image.dimensions();
+    let image_data = arboard::ImageData {
+        width: width as usize,
+        height: height as usize,
+        bytes: image.into_raw().into(),
+    };
 
-    // Convert the image to RGB without alpha because the clipboard
-    // of windows doesn't support it.
-    let image = DynamicImage::ImageRgb8(image.to_rgb8());
-
-    image.write_to(&mut temp, ImageFormat::Bmp)?;
-
-    let _clip =
-        Clipboard::new_attempts(10).map_err(|e| format_err!("Couldn't open clipboard: {}", e))?;
-
-    formats::Bitmap
-        .write_clipboard(temp.get_ref())
-        .map_err(|e| format_err!("Failed copy image: {}", e))?;
+    let mut ctx =
+        arboard::Clipboard::new().map_err(|e| format_err!("Couldn't open clipboard: {}", e))?;
+    ctx.set_image(image_data)
+        .map_err(|e| format_err!("Failed to copy image to clipboard: {}", e))?;
     Ok(())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-pub fn dump_image_to_clipboard(_image: &DynamicImage) -> Result<(), Error> {
+pub fn dump_image_to_clipboard(_image: RgbaImage) -> Result<(), Error> {
     Err(format_err!(
         "This feature hasn't been implemented for your system"
     ))
@@ -148,11 +137,11 @@ fn run() -> Result<(), Error> {
     let mut formatter = config.get_formatter()?;
 
     let image = formatter.format(&highlight, &theme);
-    let image = DynamicImage::ImageRgba8(image);
 
     if config.to_clipboard {
-        dump_image_to_clipboard(&image)?;
+        dump_image_to_clipboard(image)?;
     } else {
+        let image = DynamicImage::ImageRgba8(image);
         let path = config.get_expanded_output().unwrap();
         image
             .save(&path)

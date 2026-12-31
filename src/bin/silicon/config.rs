@@ -1,5 +1,5 @@
 use anyhow::{Context, Error};
-use clipboard::{ClipboardContext, ClipboardProvider};
+use arboard::Clipboard;
 use image::Rgba;
 use silicon::directories::PROJECT_DIRS;
 use silicon::font::FontCollection;
@@ -226,10 +226,10 @@ impl Config {
         });
 
         if self.from_clipboard {
-            let mut ctx = ClipboardContext::new()
-                .map_err(|e| format_err!("failed to access clipboard: {}", e))?;
+            let mut ctx =
+                Clipboard::new().map_err(|e| format_err!("failed to access clipboard: {}", e))?;
             let code = ctx
-                .get_contents()
+                .get_text()
                 .map_err(|e| format_err!("failed to access clipboard: {}", e))?;
 
             let language = possible_language.unwrap_or_else(|| {

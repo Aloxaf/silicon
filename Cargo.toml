@@ -8,19 +8,18 @@ readme = "README.md"
 repository = "https://github.com/Aloxaf/silicon"
 license = "MIT"
 edition = "2018"
+resolver = "2"
 
 [features]
 # bin fearure is required for silicon as a application
 # disable it when using as a library
 default = ["bin", "harfbuzz"]
-bin = ["structopt", "env_logger", "anyhow", "shell-words"]
+bin = ["structopt", "env_logger", "anyhow", "shell-words", "arboard"]
 harfbuzz = ["harfbuzz-sys", "font-kit/loader-freetype-default", "font-kit/source-fontconfig-default"]
 
 [dependencies]
 dirs = "7.0.0"
 imageproc = { version = "0.27.0", default-features = false }
-clipboard = "0.5.0"
-tempfile = "3.27.0"
 pathfinder_geometry = "0.5.1"
 log = "0.4.35"
 lazy_static = "1.5.1"
@@ -56,9 +55,14 @@ default-features = false
 features = ["auto-color", "humantime"]
 optional = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-pasteboard = "0.1.3"
+[dependencies.arboard]
+version = "3.7.0"
+default-features = false
+features = ["wayland-data-control"]
+optional = true
 
-[target.'cfg(target_os = "windows")'.dependencies]
-clipboard-win = "5.5.1"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "bmp", "rayon"] }
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies.arboard]
+version = "3.7.0"
+default-features = false
+features = ["image-data"]
+optional = true

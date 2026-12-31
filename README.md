@@ -60,14 +60,14 @@ brew install silicon
 ```bash
 sudo apt install expat
 sudo apt install libxml2-dev
-sudo apt install pkg-config libasound2-dev libssl-dev cmake libfreetype6-dev libexpat1-dev libxcb-composite0-dev libharfbuzz-dev libfontconfig1-dev g++ 
+sudo apt install pkg-config libasound2-dev libssl-dev cmake libfreetype6-dev libexpat1-dev libharfbuzz-dev libfontconfig1-dev g++
 ```
 
 ### Fedora
 ```bash
 sudo dnf install \
   cmake \
-  expat-devel fontconfig-devel libxcb-devel \
+  expat-devel fontconfig-devel \
   freetype-devel libxml2-devel \
   harfbuzz
 ```
@@ -75,7 +75,7 @@ sudo dnf install \
 ### Arch Linux
 
 ```bash
-sudo pacman -S --needed pkgconf freetype2 fontconfig libxcb xclip harfbuzz
+sudo pacman -S --needed pkgconf freetype2 fontconfig xclip harfbuzz
 ```
 
 ## Examples
