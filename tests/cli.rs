@@ -1,6 +1,7 @@
 #![cfg(feature = "bin")]
 
 use image::{ImageFormat, ImageReader, Rgba, RgbaImage};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -49,28 +50,36 @@ impl TestEnv {
         }
     }
 
-    fn run(&self, args: &[&str], stdin: Option<&str>) -> anyhow::Result<Output> {
+    fn run(&self, args: &str) -> anyhow::Result<Output> {
         let mut cmd = self.command();
-        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-        match stdin {
-            Some(input) => {
-                let mut child = cmd.stdin(Stdio::piped()).spawn()?;
-                Self::write_stdin(&mut child.stdin.take().unwrap(), input)?;
-                Ok(child.wait_with_output()?)
-            }
-            None => Ok(cmd.stdin(Stdio::null()).output()?),
-        }
+        cmd.args(shell_words::split(args)?)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(cmd.output()?)
     }
 
-    fn render(
+    fn render(&self, filename: &str, args: &str, stdin: &str) -> anyhow::Result<(Output, PathBuf)> {
+        self.render_with(filename, args, std::iter::empty::<&OsStr>(), stdin)
+    }
+
+    // Pass dynamic paths or arbitrary font names via `extra_args` so Windows
+    // backslashes and special characters are never interpreted by shell_words.
+    fn render_with<I, S>(
         &self,
         filename: &str,
-        args: &[&str],
+        args: &str,
+        extra_args: I,
         stdin: &str,
-    ) -> anyhow::Result<(Output, PathBuf)> {
+    ) -> anyhow::Result<(Output, PathBuf)>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let output_path = self.path(filename);
         let mut cmd = self.command();
-        cmd.args(args)
+        cmd.args(shell_words::split(args)?)
+            .args(extra_args)
             .arg("-o")
             .arg(&output_path)
             .stdin(Stdio::piped())
@@ -103,7 +112,7 @@ fn stdin_language_detection_and_fallbacks() -> anyhow::Result<()> {
     let env = TestEnv::new()?;
 
     // Explicit Rust syntax over stdin.
-    let (out, path) = env.render("rust.png", &["-l", "rs"], "fn main() {}\n")?;
+    let (out, path) = env.render("rust.png", "-l rs", "fn main() {}\n")?;
     assert!(
         out.status.success(),
         "{}",
@@ -115,7 +124,7 @@ fn stdin_language_detection_and_fallbacks() -> anyhow::Result<()> {
     // Shebang detection over stdin should not emit a fallback warning.
     let (out, path) = env.render(
         "shebang.png",
-        &[],
+        "",
         "#!/usr/bin/env python3\nprint('hello')\n",
     )?;
     assert!(
@@ -127,7 +136,7 @@ fn stdin_language_detection_and_fallbacks() -> anyhow::Result<()> {
     assert_non_blank(&open_rgba(&path)?);
 
     // Plain stdin without -l falls back to plain text with a warning.
-    let (out, path) = env.render("fallback.png", &[], "hello world\n")?;
+    let (out, path) = env.render("fallback.png", "", "hello world\n")?;
     assert!(
         out.status.success(),
         "{}",
@@ -137,7 +146,7 @@ fn stdin_language_detection_and_fallbacks() -> anyhow::Result<()> {
     assert_non_blank(&open_rgba(&path)?);
 
     // Explicit plain language suppresses the fallback warning.
-    let (out, path) = env.render("plain.png", &["-l", "plain"], "hello world\n")?;
+    let (out, path) = env.render("plain.png", "-l plain", "hello world\n")?;
     assert!(
         out.status.success(),
         "{}",
@@ -147,7 +156,7 @@ fn stdin_language_detection_and_fallbacks() -> anyhow::Result<()> {
     assert_non_blank(&open_rgba(&path)?);
 
     // Unknown explicit language fails.
-    let (out, _) = env.render("unknown.png", &["-l", "__unknown__"], "hello\n")?;
+    let (out, _) = env.render("unknown.png", "-l __unknown__", "hello\n")?;
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("Unsupported language"));
 
@@ -162,15 +171,7 @@ fn config_file_precedence_and_cross_source_conflicts() -> anyhow::Result<()> {
     // Baseline without config window title to verify the quoted title takes effect.
     let (out, plain_path) = env.render(
         "no-title.png",
-        &[
-            "-l",
-            "rs",
-            "--no-window-controls",
-            "--pad-horiz",
-            "20",
-            "--pad-vert",
-            "20",
-        ],
+        "-l rs --no-window-controls --pad-horiz 20 --pad-vert 20",
         code,
     )?;
     assert!(
@@ -195,7 +196,7 @@ fn config_file_precedence_and_cross_source_conflicts() -> anyhow::Result<()> {
     )?;
 
     // Config options (including quoted values with spaces) take effect.
-    let (out, cfg_path) = env.render("from-config.png", &["-l", "rs"], code)?;
+    let (out, cfg_path) = env.render("from-config.png", "-l rs", code)?;
     assert!(
         out.status.success(),
         "{}",
@@ -211,11 +212,8 @@ fn config_file_precedence_and_cross_source_conflicts() -> anyhow::Result<()> {
     );
 
     // CLI option overrides the same option from the config file.
-    let (out, override_path) = env.render(
-        "cli-override.png",
-        &["-l", "rs", "--background", "#445566"],
-        code,
-    )?;
+    let (out, override_path) =
+        env.render("cli-override.png", "-l rs --background '#445566'", code)?;
     assert!(
         out.status.success(),
         "{}",
@@ -228,11 +226,7 @@ fn config_file_precedence_and_cross_source_conflicts() -> anyhow::Result<()> {
     );
 
     // Cross-source mutually exclusive background options are rejected.
-    let (out, _) = env.render(
-        "conflict.png",
-        &["-l", "rs", "--gradient", "red,blue"],
-        code,
-    )?;
+    let (out, _) = env.render("conflict.png", "-l rs --gradient red,blue", code)?;
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -249,13 +243,13 @@ fn output_formats_png_and_jpeg() -> anyhow::Result<()> {
     let env = TestEnv::new()?;
     let code = "fn main() { println!(\"hello\"); }\n";
 
-    let (png_out, png_path) = env.render("out.png", &["-l", "rs"], code)?;
+    let (png_out, png_path) = env.render("out.png", "-l rs", code)?;
     assert!(
         png_out.status.success(),
         "{}",
         String::from_utf8_lossy(&png_out.stderr)
     );
-    let (jpg_out, jpg_path) = env.render("out.jpg", &["-l", "rs"], code)?;
+    let (jpg_out, jpg_path) = env.render("out.jpg", "-l rs", code)?;
     assert!(
         jpg_out.status.success(),
         "{}",
@@ -293,16 +287,7 @@ fn round_corner_and_transparent_background_invariants() -> anyhow::Result<()> {
     let bg = Rgba([0xff, 0x00, 0x00, 0xff]);
     let (out, rounded_path) = env.render(
         "rounded.png",
-        &[
-            "-l",
-            "rs",
-            "--pad-horiz",
-            "0",
-            "--pad-vert",
-            "0",
-            "--background",
-            "#ff0000",
-        ],
+        "-l rs --pad-horiz 0 --pad-vert 0 --background '#ff0000'",
         code,
     )?;
     assert!(
@@ -327,17 +312,7 @@ fn round_corner_and_transparent_background_invariants() -> anyhow::Result<()> {
     // --no-round-corner fills all four corners with the window background.
     let (out, square_path) = env.render(
         "square.png",
-        &[
-            "-l",
-            "rs",
-            "--pad-horiz",
-            "0",
-            "--pad-vert",
-            "0",
-            "--background",
-            "#ff0000",
-            "--no-round-corner",
-        ],
+        "-l rs --pad-horiz 0 --pad-vert 0 --background '#ff0000' --no-round-corner",
         code,
     )?;
     assert!(
@@ -360,16 +335,7 @@ fn round_corner_and_transparent_background_invariants() -> anyhow::Result<()> {
     // Fully transparent background keeps outer corners transparent while the window stays opaque.
     let (out, transparent_path) = env.render(
         "transparent.png",
-        &[
-            "-l",
-            "rs",
-            "--pad-horiz",
-            "20",
-            "--pad-vert",
-            "20",
-            "--background",
-            "#00000000",
-        ],
+        "-l rs --pad-horiz 20 --pad-vert 20 --background '#00000000'",
         code,
     )?;
     assert!(
@@ -401,18 +367,7 @@ fn shadow_blur_and_padding_dimensions() -> anyhow::Result<()> {
 
     let (out, base_path) = env.render(
         "base.png",
-        &[
-            "-l",
-            "rs",
-            "--pad-horiz",
-            "0",
-            "--pad-vert",
-            "0",
-            "--shadow-blur-radius",
-            "0",
-            "--background",
-            "#ffffff",
-        ],
+        "-l rs --pad-horiz 0 --pad-vert 0 --shadow-blur-radius 0 --background '#ffffff'",
         code,
     )?;
     assert!(
@@ -424,18 +379,7 @@ fn shadow_blur_and_padding_dimensions() -> anyhow::Result<()> {
 
     let (out, padded_path) = env.render(
         "padded.png",
-        &[
-            "-l",
-            "rs",
-            "--pad-horiz",
-            "40",
-            "--pad-vert",
-            "50",
-            "--shadow-blur-radius",
-            "0",
-            "--background",
-            "#ffffff",
-        ],
+        "-l rs --pad-horiz 40 --pad-vert 50 --shadow-blur-radius 0 --background '#ffffff'",
         code,
     )?;
     assert!(
@@ -447,20 +391,7 @@ fn shadow_blur_and_padding_dimensions() -> anyhow::Result<()> {
 
     let (out, shadowed_path) = env.render(
         "shadowed.png",
-        &[
-            "-l",
-            "rs",
-            "--pad-horiz",
-            "40",
-            "--pad-vert",
-            "50",
-            "--shadow-blur-radius",
-            "20",
-            "--shadow-color",
-            "#000000",
-            "--background",
-            "#ffffff",
-        ],
+        "-l rs --pad-horiz 40 --pad-vert 50 --shadow-blur-radius 20 --shadow-color '#000000' --background '#ffffff'",
         code,
     )?;
     assert!(
@@ -513,18 +444,7 @@ fn gradient_and_background_image_modes() -> anyhow::Result<()> {
     // Horizontal gradient from red (left) to blue (right).
     let (out, grad_path) = env.render(
         "gradient.png",
-        &[
-            "-l",
-            "rs",
-            "--gradient",
-            "red, blue",
-            "--gradient-angle",
-            "0",
-            "--pad-horiz",
-            "40",
-            "--pad-vert",
-            "40",
-        ],
+        "-l rs --gradient 'red, blue' --gradient-angle 0 --pad-horiz 40 --pad-vert 40",
         code,
     )?;
     assert!(
@@ -551,19 +471,10 @@ fn gradient_and_background_image_modes() -> anyhow::Result<()> {
     let bg_color = Rgba([0x12, 0xab, 0x34, 0xff]);
     let bg_path = env.path("bg.png");
     RgbaImage::from_pixel(16, 16, bg_color).save(&bg_path)?;
-    let bg_str = bg_path.to_str().unwrap();
-    let (out, img_bg_path) = env.render(
+    let (out, img_bg_path) = env.render_with(
         "bg-image.png",
-        &[
-            "-l",
-            "rs",
-            "--background-image",
-            bg_str,
-            "--pad-horiz",
-            "40",
-            "--pad-vert",
-            "40",
-        ],
+        "-l rs --pad-horiz 40 --pad-vert 40",
+        [OsStr::new("--background-image"), bg_path.as_os_str()],
         code,
     )?;
     assert!(
@@ -604,22 +515,10 @@ fn external_tmtheme_loads_and_unknown_theme_fails() -> anyhow::Result<()> {
 ",
     )?;
 
-    let theme_str = theme_path.to_str().unwrap();
-    let (out, img_path) = env.render(
+    let (out, img_path) = env.render_with(
         "custom-theme.png",
-        &[
-            "-l",
-            "rs",
-            "--theme",
-            theme_str,
-            "--pad-horiz",
-            "0",
-            "--pad-vert",
-            "0",
-            "--no-round-corner",
-            "--no-window-controls",
-            "--no-line-number",
-        ],
+        "-l rs --pad-horiz 0 --pad-vert 0 --no-round-corner --no-window-controls --no-line-number",
+        [OsStr::new("--theme"), theme_path.as_os_str()],
         "let theme = 1;\n",
     )?;
     assert!(
@@ -633,7 +532,7 @@ fn external_tmtheme_loads_and_unknown_theme_fails() -> anyhow::Result<()> {
 
     let (out, _) = env.render(
         "missing-theme.png",
-        &["-l", "rs", "--theme", "__no_such_theme__"],
+        "-l rs --theme __no_such_theme__",
         "let theme = 1;\n",
     )?;
     assert!(!out.status.success());
@@ -646,7 +545,7 @@ fn external_tmtheme_loads_and_unknown_theme_fails() -> anyhow::Result<()> {
 fn info_subcommands_report_themes_and_config_path() -> anyhow::Result<()> {
     let env = TestEnv::new()?;
 
-    let themes = env.run(&["--list-themes"], None)?;
+    let themes = env.run("--list-themes")?;
     assert!(
         themes.status.success(),
         "{}",
@@ -658,7 +557,7 @@ fn info_subcommands_report_themes_and_config_path() -> anyhow::Result<()> {
         "expected Dracula in --list-themes output"
     );
 
-    let config_out = env.run(&["--config-file"], None)?;
+    let config_out = env.run("--config-file")?;
     assert!(
         config_out.status.success(),
         "{}",
@@ -726,7 +625,7 @@ fn list_themes_exits_cleanly_on_broken_pipe() -> anyhow::Result<()> {
 fn list_fonts_includes_hack_and_smoke_renders_system_font() -> anyhow::Result<()> {
     let env = TestEnv::new()?;
 
-    let fonts_out = env.run(&["--list-fonts"], None)?;
+    let fonts_out = env.run("--list-fonts")?;
     assert!(
         fonts_out.status.success(),
         "{}",
@@ -754,21 +653,10 @@ fn list_fonts_includes_hack_and_smoke_renders_system_font() -> anyhow::Result<()
 
     if let Some(font) = candidate {
         // Strip chrome so assert_non_blank verifies actual code glyph rendering.
-        let (out, img_path) = env.render(
+        let (out, img_path) = env.render_with(
             "system-font.png",
-            &[
-                "-l",
-                "rs",
-                "-f",
-                font,
-                "--pad-horiz",
-                "0",
-                "--pad-vert",
-                "0",
-                "--no-round-corner",
-                "--no-window-controls",
-                "--no-line-number",
-            ],
+            "-l rs --pad-horiz 0 --pad-vert 0 --no-round-corner --no-window-controls --no-line-number",
+            ["-f", font],
             "fn main() {}\n",
         )?;
         assert!(
