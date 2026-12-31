@@ -1,5 +1,4 @@
-//! Render syntax-highlighted code to an RGBA image. The default formatter uses
-//! embedded Hack at 26 px and looks up installed fonts for missing characters.
+//! `silicon` renders syntax-highlighted code into an RGBA image.
 //!
 //! # Example
 //!

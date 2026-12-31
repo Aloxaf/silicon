@@ -11,13 +11,13 @@ const TITLE_PAD: u32 = 15;
 const CONTROLS_WIDTH: u32 = 120;
 const NUMBER_PAD: u32 = 6;
 
-/// A reusable renderer with a font and glyph cache.
+/// Renders syntax-highlighted code into an image.
 pub struct ImageFormatter {
     font: FontCollection,
     options: Options,
 }
 
-/// Configure rendering. With no fonts specified, the formatter uses embedded Hack.
+/// Builder for [`ImageFormatter`]. Uses bundled Hack (26 px) when no fonts are specified.
 #[derive(Default)]
 pub struct ImageFormatterBuilder {
     font: Vec<(String, f32)>,
@@ -135,7 +135,7 @@ impl ImageFormatterBuilder {
         self
     }
 
-    /// Load the selected fonts and prepare a reusable renderer.
+    /// Build an [`ImageFormatter`].
     pub fn build(self) -> Result<ImageFormatter, FontError> {
         let font = if self.font.is_empty() {
             FontCollection::default()
@@ -182,7 +182,7 @@ fn terminal_color(color: Color, default: u8) -> Color {
 }
 
 impl ImageFormatter {
-    /// Render one row per highlighted line, sharing a baseline across font sizes.
+    /// Format highlighted lines into an RGBA image.
     pub fn format(&mut self, v: &[Vec<(Style, &str)>], theme: &Theme) -> RgbaImage {
         let Self { font, options } = self;
         let foreground = theme.settings.foreground.unwrap_or(Color::BLACK);

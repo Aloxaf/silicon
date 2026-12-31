@@ -36,10 +36,11 @@ It's not as beautiful as Carbon...
 cargo install silicon
 ```
 
-Silicon uses a pure Rust font backend built on cosmic-text and Swash on all
-platforms. The default `colrv1` feature adds Vello CPU for fonts with COLRv1
-color glyphs. To build the CLI without that renderer, use
-`cargo install silicon --no-default-features --features bin`.
+To build without COLRv1 color emoji support:
+
+```bash
+cargo install silicon --no-default-features --features bin
+```
 
 ### AUR
 
@@ -57,10 +58,9 @@ You can install Silicon using [Homebrew](https://brew.sh):
 brew install silicon
 ```
 
-## Linux clipboard
+## Dependencies
 
-For `--to-clipboard`, install `wl-copy` (from `wl-clipboard`) on Wayland or
-`xclip` on X11.
+On Linux, `--to-clipboard` requires `wl-copy` (Wayland) or `xclip` (X11).
 
 ## Examples
 
@@ -76,10 +76,7 @@ Read code from clipboard, and copy the result image to clipboard
 silicon --from-clipboard -l rs --to-clipboard
 ```
 
-Silicon uses the bundled Hack font by default. Use `--list-fonts` to see
-available families. With `-f`, separate families by semicolons in order of
-preference. Each size defaults to 26 px. Missing families are skipped with
-a warning, and automatic system fallback uses the first available family's size.
+Specify a fallback font list and their size (default 26 px, use `--list-fonts` to list installed fonts)
 
 ```bash
 silicon -o main.png -l bash -f 'Hack; SimSun=31; code2000' <<EOF
