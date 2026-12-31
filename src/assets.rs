@@ -57,3 +57,48 @@ impl HighlightingAssets {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formatter::ImageFormatterBuilder;
+    use crate::utils::ToRgba;
+    use syntect::easy::HighlightLines;
+
+    #[test]
+    fn builtin_themes_render_visible_code() {
+        let syntaxes: SyntaxSet = dumps::from_binary(DEFAULT_SYNTAXSET);
+        let themes: ThemeSet = dumps::from_binary(DEFAULT_THEMESET);
+        let rust = syntaxes.find_syntax_by_token("rs").unwrap();
+        let mut formatter = ImageFormatterBuilder::<&str>::new()
+            .line_number(false)
+            .window_controls(false)
+            .round_corner(false)
+            .build()
+            .unwrap();
+
+        for (name, theme) in &themes.themes {
+            let background = theme.settings.background.unwrap().to_rgba();
+            // Exercise both default text and a syntax color without any window decorations.
+            for code in ["identifier", "1234567890"] {
+                let line = HighlightLines::new(rust, theme)
+                    .highlight_line(code, &syntaxes)
+                    .unwrap();
+                let ink = line[0].0.foreground.to_rgba();
+                let image = formatter.format(&[line], theme);
+                let bg = image.get_pixel(0, 0);
+                assert_eq!(bg[3], 255, "{} background", name);
+                let visible = image
+                    .pixels()
+                    .filter(|p| p[3] >= 128 && (0..3).any(|i| p[i].abs_diff(bg[i]) >= 64))
+                    .count();
+                assert!(visible > 50, "{}: {}", name, code);
+
+                if !matches!(name.as_str(), "ansi" | "base16" | "base16-256") {
+                    assert_eq!(*bg, background, "{}", name);
+                    assert!(image.pixels().any(|p| *p == ink), "{}: {}", name, code);
+                }
+            }
+        }
+    }
+}

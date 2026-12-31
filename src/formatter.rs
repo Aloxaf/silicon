@@ -203,6 +203,28 @@ struct Drawable {
     drawables: Vec<(u32, u32, Option<Color>, FontStyle, String)>,
 }
 
+// bat encodes terminal palette indices in red with alpha 0, and defaults with alpha 1.
+// Images have no terminal palette, so use Tomorrow Night colors in Base16 terminal order.
+fn terminal_color(color: Color, default: u8) -> Rgba<u8> {
+    const PALETTE: [u32; 16] = [
+        0x1d1f21ff, 0xcc6666ff, 0xb5bd68ff, 0xf0c674ff, 0x81a2beff, 0xb294bbff, 0x8abeb7ff,
+        0xc5c8c6ff, 0x969896ff, 0xde935fff, 0x282a2eff, 0x373b41ff, 0xb4b7b4ff, 0xe0e0e0ff,
+        0xa3685aff, 0xffffffff,
+    ];
+    let index = match (color.a, color.r) {
+        (0, 1..=15) => color.r,
+        // base16-shell moves orange, brown and the two background shades to 16..19.
+        (0, 16) => 9,
+        (0, 17) => 14,
+        (0, 18) => 10,
+        (0, 19) => 11,
+        // Index 0 as text assumes a contrasting token background, which we don't draw.
+        (0 | 1, _) => default,
+        _ => return color.to_rgba(),
+    };
+    Rgba(PALETTE[index as usize].to_be_bytes())
+}
+
 impl<T: TextLineDrawer> ImageFormatter<T> {
     /// calculate the height of a line
     fn get_line_height(&mut self) -> u32 {
@@ -350,8 +372,18 @@ impl<T: TextLineDrawer> ImageFormatter<T> {
 
         let foreground = theme.settings.foreground.unwrap();
         let background = theme.settings.background.unwrap();
-
-        let mut image = RgbaImage::from_pixel(size.0, size.1, background.to_rgba());
+        let terminal = matches!(
+            (theme.name.as_deref(), foreground.a, background.a),
+            (Some("ANSI"), 1, 1) | (Some("Base16" | "Base16 256"), 0, 0)
+        );
+        let rgba = |color: Color, default| {
+            if terminal {
+                terminal_color(color, default)
+            } else {
+                color.to_rgba()
+            }
+        };
+        let mut image = RgbaImage::from_pixel(size.0, size.1, rgba(background, 0));
 
         if !self.highlight_lines.is_empty() {
             let highlight_lines = self
@@ -363,11 +395,11 @@ impl<T: TextLineDrawer> ImageFormatter<T> {
             self.highlight_lines(&mut image, highlight_lines);
         }
         if self.line_number {
-            self.draw_line_number(&mut image, drawables.max_lineno, foreground.to_rgba());
+            self.draw_line_number(&mut image, drawables.max_lineno, rgba(foreground, 7));
         }
 
         for (x, y, color, style, text) in drawables.drawables {
-            let color = color.unwrap_or(foreground).to_rgba();
+            let color = rgba(color.unwrap_or(foreground), 7);
             self.font.draw_text(&mut image, color, x, y, style, &text);
         }
 
