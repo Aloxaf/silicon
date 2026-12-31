@@ -16,15 +16,21 @@ impl ToRgba for str {
     type Target = Result<Rgba<u8>, ParseColorError>;
 
     fn to_rgba(&self) -> Self::Target {
-        if self.as_bytes()[0] != b'#' {
+        let hex = self
+            .strip_prefix('#')
+            .ok_or(ParseColorError::InvalidDigit)?;
+        if !matches!(hex.len(), 3 | 4 | 6 | 8) {
+            return Err(ParseColorError::InvalidLength);
+        }
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ParseColorError::InvalidDigit);
         }
-        let mut color = u32::from_str_radix(&self[1..], 16)?;
+        let mut color = u32::from_str_radix(hex, 16)?;
 
-        match self.len() {
+        match hex.len() {
             // RGB or RGBA
-            4 | 5 => {
-                let a = if self.len() == 5 {
+            3 | 4 => {
+                let a = if hex.len() == 4 {
                     let alpha = (color & 0xf) as u8;
                     color >>= 4;
                     alpha
@@ -39,8 +45,8 @@ impl ToRgba for str {
                 Ok(Rgba([r << 4 | r, g << 4 | g, b << 4 | b, a << 4 | a]))
             }
             // RRGGBB or RRGGBBAA
-            7 | 9 => {
-                let alpha = if self.len() == 9 {
+            6 | 8 => {
+                let alpha = if hex.len() == 8 {
                     let alpha = (color & 0xff) as u8;
                     color >>= 8;
                     alpha
@@ -55,7 +61,7 @@ impl ToRgba for str {
                     alpha,
                 ]))
             }
-            _ => Err(ParseColorError::InvalidLength),
+            _ => unreachable!(),
         }
     }
 }
@@ -401,9 +407,17 @@ mod tests {
 
     #[test]
     fn to_rgba() {
+        use crate::error::ParseColorError;
+
         assert_eq!("#abcdef".to_rgba(), Ok(Rgba([0xab, 0xcd, 0xef, 0xff])));
         assert_eq!("#abcdef00".to_rgba(), Ok(Rgba([0xab, 0xcd, 0xef, 0x00])));
         assert_eq!("#abc".to_rgba(), Ok(Rgba([0xaa, 0xbb, 0xcc, 0xff])));
         assert_eq!("#abcd".to_rgba(), Ok(Rgba([0xaa, 0xbb, 0xcc, 0xdd])));
+        assert_eq!("".to_rgba(), Err(ParseColorError::InvalidDigit));
+        assert_eq!("abcdef".to_rgba(), Err(ParseColorError::InvalidDigit));
+        assert_eq!("#".to_rgba(), Err(ParseColorError::InvalidLength));
+        assert_eq!("#12345".to_rgba(), Err(ParseColorError::InvalidLength));
+        assert_eq!("#+fff".to_rgba(), Err(ParseColorError::InvalidDigit));
+        assert_eq!("#gggggg".to_rgba(), Err(ParseColorError::InvalidDigit));
     }
 }
