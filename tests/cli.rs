@@ -51,12 +51,7 @@ impl TestEnv {
     }
 
     fn run(&self, args: &str) -> anyhow::Result<Output> {
-        let mut cmd = self.command();
-        cmd.args(shell_words::split(args)?)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        Ok(cmd.output()?)
+        Ok(self.command().args(shell_words::split(args)?).output()?)
     }
 
     fn render(&self, filename: &str, args: &str, stdin: &str) -> anyhow::Result<(Output, PathBuf)> {
@@ -91,6 +86,16 @@ impl TestEnv {
     }
 }
 
+#[track_caller]
+fn assert_success(out: &Output) {
+    assert!(
+        out.status.success(),
+        "command failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 fn open_rgba(path: &Path) -> anyhow::Result<RgbaImage> {
     Ok(image::open(path)?.to_rgba8())
 }
@@ -113,11 +118,7 @@ fn stdin_language_detection_and_fallbacks() -> anyhow::Result<()> {
 
     // Explicit Rust syntax over stdin.
     let (out, path) = env.render("rust.png", "-l rs", "fn main() {}\n")?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     assert!(!String::from_utf8_lossy(&out.stderr).contains("[warning]"));
     assert_non_blank(&open_rgba(&path)?);
 
@@ -127,31 +128,19 @@ fn stdin_language_detection_and_fallbacks() -> anyhow::Result<()> {
         "",
         "#!/usr/bin/env python3\nprint('hello')\n",
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     assert!(!String::from_utf8_lossy(&out.stderr).contains("[warning]"));
     assert_non_blank(&open_rgba(&path)?);
 
     // Plain stdin without -l falls back to plain text with a warning.
     let (out, path) = env.render("fallback.png", "", "hello world\n")?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     assert!(String::from_utf8_lossy(&out.stderr).contains("[warning]"));
     assert_non_blank(&open_rgba(&path)?);
 
     // Explicit plain language suppresses the fallback warning.
     let (out, path) = env.render("plain.png", "-l plain", "hello world\n")?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     assert!(!String::from_utf8_lossy(&out.stderr).contains("[warning]"));
     assert_non_blank(&open_rgba(&path)?);
 
@@ -174,11 +163,7 @@ fn config_file_precedence_and_cross_source_conflicts() -> anyhow::Result<()> {
         "-l rs --no-window-controls --pad-horiz 20 --pad-vert 20",
         code,
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let no_title_height = open_rgba(&plain_path)?.height();
 
     env.write_config(
@@ -197,11 +182,7 @@ fn config_file_precedence_and_cross_source_conflicts() -> anyhow::Result<()> {
 
     // Config options (including quoted values with spaces) take effect.
     let (out, cfg_path) = env.render("from-config.png", "-l rs", code)?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let cfg_img = open_rgba(&cfg_path)?;
     assert_eq!(cfg_img.get_pixel(0, 0), &Rgba([0x11, 0x22, 0x33, 0xff]));
     // Inner top-left corner of the code window uses Solarized (dark) background (#002b36).
@@ -214,11 +195,7 @@ fn config_file_precedence_and_cross_source_conflicts() -> anyhow::Result<()> {
     // CLI option overrides the same option from the config file.
     let (out, override_path) =
         env.render("cli-override.png", "-l rs --background '#445566'", code)?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let override_img = open_rgba(&override_path)?;
     assert_eq!(
         override_img.get_pixel(0, 0),
@@ -244,17 +221,9 @@ fn output_formats_png_and_jpeg() -> anyhow::Result<()> {
     let code = "fn main() { println!(\"hello\"); }\n";
 
     let (png_out, png_path) = env.render("out.png", "-l rs", code)?;
-    assert!(
-        png_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&png_out.stderr)
-    );
+    assert_success(&png_out);
     let (jpg_out, jpg_path) = env.render("out.jpg", "-l rs", code)?;
-    assert!(
-        jpg_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&jpg_out.stderr)
-    );
+    assert_success(&jpg_out);
 
     assert_eq!(
         ImageReader::open(&png_path)?
@@ -290,11 +259,7 @@ fn round_corner_and_transparent_background_invariants() -> anyhow::Result<()> {
         "-l rs --pad-horiz 0 --pad-vert 0 --background '#ff0000'",
         code,
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let rounded = open_rgba(&rounded_path)?;
     let (w, h) = rounded.dimensions();
     for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
@@ -315,11 +280,7 @@ fn round_corner_and_transparent_background_invariants() -> anyhow::Result<()> {
         "-l rs --pad-horiz 0 --pad-vert 0 --background '#ff0000' --no-round-corner",
         code,
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let square = open_rgba(&square_path)?;
     assert_eq!(square.dimensions(), (w, h));
     for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
@@ -338,11 +299,7 @@ fn round_corner_and_transparent_background_invariants() -> anyhow::Result<()> {
         "-l rs --pad-horiz 20 --pad-vert 20 --background '#00000000'",
         code,
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let transparent = open_rgba(&transparent_path)?;
     let (tw, th) = transparent.dimensions();
     for (x, y) in [(0, 0), (tw - 1, 0), (0, th - 1), (tw - 1, th - 1)] {
@@ -370,11 +327,7 @@ fn shadow_blur_and_padding_dimensions() -> anyhow::Result<()> {
         "-l rs --pad-horiz 0 --pad-vert 0 --shadow-blur-radius 0 --background '#ffffff'",
         code,
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let base = open_rgba(&base_path)?;
 
     let (out, padded_path) = env.render(
@@ -382,11 +335,7 @@ fn shadow_blur_and_padding_dimensions() -> anyhow::Result<()> {
         "-l rs --pad-horiz 40 --pad-vert 50 --shadow-blur-radius 0 --background '#ffffff'",
         code,
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let padded = open_rgba(&padded_path)?;
 
     let (out, shadowed_path) = env.render(
@@ -394,11 +343,7 @@ fn shadow_blur_and_padding_dimensions() -> anyhow::Result<()> {
         "-l rs --pad-horiz 40 --pad-vert 50 --shadow-blur-radius 20 --shadow-color '#000000' --background '#ffffff'",
         code,
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let shadowed = open_rgba(&shadowed_path)?;
 
     assert_eq!(shadowed.width(), base.width() + 80);
@@ -447,11 +392,7 @@ fn gradient_and_background_image_modes() -> anyhow::Result<()> {
         "-l rs --gradient 'red, blue' --gradient-angle 0 --pad-horiz 40 --pad-vert 40",
         code,
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let grad = open_rgba(&grad_path)?;
     let (w, h) = grad.dimensions();
     let left = grad.get_pixel(0, h / 2);
@@ -477,11 +418,7 @@ fn gradient_and_background_image_modes() -> anyhow::Result<()> {
         [OsStr::new("--background-image"), bg_path.as_os_str()],
         code,
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let img_bg = open_rgba(&img_bg_path)?;
     let (bw, bh) = img_bg.dimensions();
     for (x, y) in [(0, 0), (bw - 1, 0), (0, bh - 1), (bw - 1, bh - 1)] {
@@ -521,11 +458,7 @@ fn external_tmtheme_loads_and_unknown_theme_fails() -> anyhow::Result<()> {
         [OsStr::new("--theme"), theme_path.as_os_str()],
         "let theme = 1;\n",
     )?;
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out);
     let img = open_rgba(&img_path)?;
     assert_eq!(img.get_pixel(0, 0), &Rgba([0x10, 0x20, 0x30, 0xff]));
     assert_non_blank(&img);
@@ -546,11 +479,7 @@ fn info_subcommands_report_themes_and_config_path() -> anyhow::Result<()> {
     let env = TestEnv::new()?;
 
     let themes = env.run("--list-themes")?;
-    assert!(
-        themes.status.success(),
-        "{}",
-        String::from_utf8_lossy(&themes.stderr)
-    );
+    assert_success(&themes);
     let stdout = String::from_utf8(themes.stdout)?;
     assert!(
         stdout.lines().any(|line| line == "Dracula"),
@@ -558,11 +487,7 @@ fn info_subcommands_report_themes_and_config_path() -> anyhow::Result<()> {
     );
 
     let config_out = env.run("--config-file")?;
-    assert!(
-        config_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&config_out.stderr)
-    );
+    assert_success(&config_out);
     let reported = String::from_utf8(config_out.stdout)?;
     assert_eq!(reported.trim(), env.config.to_string_lossy());
 
@@ -626,11 +551,7 @@ fn list_fonts_includes_hack_and_smoke_renders_system_font() -> anyhow::Result<()
     let env = TestEnv::new()?;
 
     let fonts_out = env.run("--list-fonts")?;
-    assert!(
-        fonts_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&fonts_out.stderr)
-    );
+    assert_success(&fonts_out);
     let stdout = String::from_utf8(fonts_out.stdout)?;
     let families: Vec<&str> = stdout.lines().collect();
     assert!(

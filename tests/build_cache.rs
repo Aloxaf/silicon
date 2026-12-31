@@ -35,37 +35,40 @@ fn build_cache_loads_working_directory_assets_and_renders_them() -> anyhow::Resu
     )?;
     write_theme(&cwd, "Local", "Local")?;
 
-    let mut build = Command::new(env!("CARGO_BIN_EXE_silicon"));
-    build
-        .env("SILICON_CONFIG_PATH", &config)
-        .env("SILICON_CACHE_PATH", &cache)
-        .arg("--build-cache");
-    #[cfg(unix)]
-    build.env("XDG_CONFIG_HOME", root.path());
+    let silicon = |args: &str| -> anyhow::Result<Command> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_silicon"));
+        cmd.env("SILICON_CONFIG_PATH", &config)
+            .env("SILICON_CACHE_PATH", &cache)
+            .args(shell_words::split(args)?);
+        #[cfg(unix)]
+        cmd.env("XDG_CONFIG_HOME", root.path());
+        Ok(cmd)
+    };
 
-    assert!(build.current_dir(&cwd).status()?.success());
+    assert!(silicon("--build-cache")?
+        .current_dir(&cwd)
+        .status()?
+        .success());
     let syntaxes: SyntaxSet = dumps::from_dump_file(cache.join("syntaxes.bin"))?;
     let themes: ThemeSet = dumps::from_dump_file(cache.join("themes.bin"))?;
     assert!(syntaxes.find_syntax_by_token("example259").is_some());
     assert!(themes.themes.contains_key("Local"));
 
     // Explicit output directory writes the rebuilt cache there as well.
-    assert!(build.current_dir(&cwd).arg(&output).status()?.success());
+    assert!(silicon("--build-cache")?
+        .arg(&output)
+        .current_dir(&cwd)
+        .status()?
+        .success());
     let syntaxes: SyntaxSet = dumps::from_dump_file(output.join("syntaxes.bin"))?;
     let themes: ThemeSet = dumps::from_dump_file(output.join("themes.bin"))?;
     assert!(syntaxes.find_syntax_by_token("example259").is_some());
     assert!(themes.themes.contains_key("Local"));
 
     // End-to-end: --list-themes reads the custom cache and shows Local.
-    let mut list_cmd = Command::new(env!("CARGO_BIN_EXE_silicon"));
-    list_cmd
-        .env("SILICON_CONFIG_PATH", &config)
-        .env("SILICON_CACHE_PATH", &cache)
+    let list = silicon("--list-themes")?
         .current_dir(root.path())
-        .arg("--list-themes");
-    #[cfg(unix)]
-    list_cmd.env("XDG_CONFIG_HOME", root.path());
-    let list = list_cmd.output()?;
+        .output()?;
     assert!(
         list.status.success(),
         "{}",
@@ -80,32 +83,15 @@ fn build_cache_loads_working_directory_assets_and_renders_them() -> anyhow::Resu
     // End-to-end: render using the custom syntax and theme from the rebuilt cache.
     // Strip chrome so the non-blank check verifies actual rendered glyphs.
     let rendered = root.path().join("custom.png");
-    let mut render_cmd = Command::new(env!("CARGO_BIN_EXE_silicon"));
-    render_cmd
-        .env("SILICON_CONFIG_PATH", &config)
-        .env("SILICON_CACHE_PATH", &cache)
-        .current_dir(root.path())
-        .args([
-            "-l",
-            "example259",
-            "--theme",
-            "Local",
-            "--pad-horiz",
-            "0",
-            "--pad-vert",
-            "0",
-            "--no-round-corner",
-            "--no-window-controls",
-            "--no-line-number",
-            "-o",
-        ])
-        .arg(&rendered)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    render_cmd.env("XDG_CONFIG_HOME", root.path());
-    let mut child = render_cmd.spawn()?;
+    let mut child = silicon(
+        "-l example259 --theme Local --pad-horiz 0 --pad-vert 0 --no-round-corner --no-window-controls --no-line-number -o",
+    )?
+    .arg(&rendered)
+    .current_dir(root.path())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
     child
         .stdin
         .take()
