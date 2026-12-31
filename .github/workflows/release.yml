@@ -25,6 +25,14 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             binary: silicon
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            binary: silicon
+            musl: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            binary: silicon
+            musl: true
           - target: aarch64-apple-darwin
             os: macos-latest
             binary: silicon
@@ -49,8 +57,15 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      - name: Install musl tools
+        if: matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          echo "TARGET_CC=musl-gcc" >> "$GITHUB_ENV"
+
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Package archive
         env:
