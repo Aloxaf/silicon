@@ -533,68 +533,34 @@ fn generic_family(name: &str) -> Option<Family<'static>> {
     }
 }
 
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 fn fallback_families(generic: Family<'static>) -> &'static [&'static str] {
     match generic {
         Family::Monospace => &[
             "DejaVu Sans Mono",
             "Noto Sans Mono",
             "Liberation Mono",
-            "Menlo",
-            "SF Mono",
-            "Consolas",
-            "Courier New",
-            "FreeMono",
-            "Nimbus Mono PS",
-            "Courier",
             "Hack",
         ],
-        Family::Serif => &[
-            "Noto Serif",
-            "DejaVu Serif",
-            "Liberation Serif",
-            "Times New Roman",
-            "Times",
-            "Georgia",
-            "FreeSerif",
-            "Nimbus Roman",
-        ],
-        Family::SansSerif => &[
-            "Noto Sans",
-            "DejaVu Sans",
-            "Liberation Sans",
-            "Adwaita Sans",
-            "Helvetica Neue",
-            "Helvetica",
-            "Arial",
-            "Segoe UI",
-            "FreeSans",
-            "Nimbus Sans",
-        ],
-        Family::Cursive => &[
-            "Comic Sans MS",
-            "Apple Chancery",
-            "Zapfino",
-            "URW Chancery L",
-            "Chancery URW",
-            "Noto Sans",
-            "DejaVu Sans",
-            "Liberation Sans",
-            "Helvetica",
-            "Arial",
-            "Segoe UI",
-        ],
-        Family::Fantasy => &[
-            "Impact",
-            "Papyrus",
-            "Copperplate",
-            "Noto Sans",
-            "DejaVu Sans",
-            "Liberation Sans",
-            "Helvetica",
-            "Arial",
-            "Segoe UI",
-        ],
+        Family::Serif => &["Noto Serif", "DejaVu Serif", "Liberation Serif"],
+        Family::SansSerif | Family::Cursive | Family::Fantasy => {
+            &["Noto Sans", "DejaVu Sans", "Liberation Sans"]
+        }
         Family::Name(_) => &[],
+    }
+}
+
+#[cfg(not(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+)))]
+fn fallback_families(generic: Family<'static>) -> &'static [&'static str] {
+    match generic {
+        Family::Monospace => &["Hack"],
+        _ => &[],
     }
 }
 
