@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{stdin, Read};
 use std::num::ParseIntError;
 use std::path::PathBuf;
-use structopt::clap::AppSettings::ColoredHelp;
+use structopt::clap::AppSettings::{AllArgsOverrideSelf, ColoredHelp};
 use structopt::StructOpt;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
@@ -95,6 +95,7 @@ type Lines = Vec<u32>;
 #[derive(StructOpt, Debug)]
 #[structopt(name = "silicon")]
 #[structopt(global_setting(ColoredHelp))]
+#[structopt(setting(AllArgsOverrideSelf))]
 pub struct Config {
     /// Background image
     #[structopt(long, value_name = "IMAGE", conflicts_with = "background")]
@@ -348,7 +349,39 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_font_str;
+    use super::{parse_font_str, Config};
+    use structopt::StructOpt;
+
+    #[test]
+    fn later_options_override_config_values() {
+        let defaults = ["--theme=Catppuccin Frappe", "-o", "old.png"];
+        let cli = ["--theme", "Dracula", "--theme=Nord", "--output=new.png"];
+        let config =
+            Config::from_iter_safe(["silicon"].iter().chain(&defaults).chain(&cli)).unwrap();
+
+        assert_eq!(config.theme, "Nord");
+        assert_eq!(config.output, Some("new.png".into()));
+    }
+
+    #[test]
+    fn repeated_flags_stay_enabled() {
+        let flags = [
+            "silicon",
+            "--no-line-number",
+            "-c",
+            "--no-line-number",
+            "--to-clipboard",
+        ];
+        let config = Config::from_iter_safe(flags).unwrap();
+        assert!(config.no_line_number && config.to_clipboard);
+    }
+
+    #[test]
+    fn extra_files_and_conflicting_backgrounds_are_rejected() {
+        assert!(Config::from_iter_safe(["silicon", "-c", "one.rs", "two.rs"]).is_err());
+        let args = ["silicon", "-c", "-b", "#fff", "--gradient", "red,blue"];
+        assert!(Config::from_iter_safe(args).is_err());
+    }
 
     #[test]
     fn parse_fallback_fonts() {
