@@ -36,7 +36,10 @@ It's not as beautiful as Carbon...
 cargo install silicon
 ```
 
-NOTE: harfbuzz feature is enabled by default. If you are using Windows, I suggest you disable it to get it build easier.
+Silicon uses a pure Rust font backend built on cosmic-text and Swash on all
+platforms. The default `colrv1` feature adds Vello CPU for fonts with COLRv1
+color glyphs. To build the CLI without that renderer, use
+`cargo install silicon --no-default-features --features bin`.
 
 ### AUR
 
@@ -54,29 +57,10 @@ You can install Silicon using [Homebrew](https://brew.sh):
 brew install silicon
 ```
 
-## Dependencies
+## Linux clipboard
 
-### Ubuntu
-```bash
-sudo apt install expat
-sudo apt install libxml2-dev
-sudo apt install pkg-config libasound2-dev libssl-dev cmake libfreetype6-dev libexpat1-dev libharfbuzz-dev libfontconfig1-dev g++
-```
-
-### Fedora
-```bash
-sudo dnf install \
-  cmake \
-  expat-devel fontconfig-devel \
-  freetype-devel libxml2-devel \
-  harfbuzz
-```
-
-### Arch Linux
-
-```bash
-sudo pacman -S --needed pkgconf freetype2 fontconfig xclip harfbuzz
-```
+For `--to-clipboard`, install `wl-copy` (from `wl-clipboard`) on Wayland or
+`xclip` on X11.
 
 ## Examples
 
@@ -92,7 +76,10 @@ Read code from clipboard, and copy the result image to clipboard
 silicon --from-clipboard -l rs --to-clipboard
 ```
 
-Specify a fallback font list and their size
+Silicon uses the bundled Hack font by default. Use `--list-fonts` to see
+available families. With `-f`, separate families by semicolons in order of
+preference. Each size defaults to 26 px. Missing families are skipped with
+a warning, and automatic system fallback uses the first available family's size.
 
 ```bash
 silicon -o main.png -l bash -f 'Hack; SimSun=31; code2000' <<EOF
