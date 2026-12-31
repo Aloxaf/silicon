@@ -126,8 +126,7 @@ fn run() -> Result<(), Error> {
     } else if config.list_themes {
         return print_lines(ts.themes.keys());
     } else if config.list_fonts {
-        let source = font_kit::source::SystemSource::new();
-        return print_lines(source.all_families()?);
+        return print_lines(silicon::font::FontCollection::families());
     } else if config.config_file {
         return print_lines([config_file().display()]);
     }

@@ -38,7 +38,6 @@ jobs:
             os: macos-26-intel
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-            cargo_args: --no-default-features --features=bin
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -54,12 +53,6 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libharfbuzz-dev libfontconfig1-dev
-
       - name: Cargo fmt
         if: matrix.lint
         run: cargo fmt -- --check
@@ -68,8 +61,16 @@ jobs:
         if: matrix.lint
         run: cargo clippy --all-features
 
+      - name: Check without COLRv1
+        if: matrix.lint
+        run: cargo check --no-default-features --features bin
+
+      - name: Check library-only build
+        if: matrix.lint
+        run: cargo check --no-default-features
+
       - name: Cargo check
-        run: cargo check ${{ matrix.cargo_args }}
+        run: cargo check
 
       - name: Cargo test
-        run: cargo test ${{ matrix.cargo_args }} -- --nocapture
+        run: cargo test -- --nocapture

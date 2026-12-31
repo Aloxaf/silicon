@@ -36,7 +36,11 @@ It's not as beautiful as Carbon...
 cargo install silicon
 ```
 
-NOTE: harfbuzz feature is enabled by default. If you are using Windows, I suggest you disable it to get it build easier.
+To build without COLRv1 color emoji support:
+
+```bash
+cargo install silicon --no-default-features --features bin
+```
 
 ### AUR
 
@@ -56,27 +60,7 @@ brew install silicon
 
 ## Dependencies
 
-### Ubuntu
-```bash
-sudo apt install expat
-sudo apt install libxml2-dev
-sudo apt install pkg-config libasound2-dev libssl-dev cmake libfreetype6-dev libexpat1-dev libharfbuzz-dev libfontconfig1-dev g++
-```
-
-### Fedora
-```bash
-sudo dnf install \
-  cmake \
-  expat-devel fontconfig-devel \
-  freetype-devel libxml2-devel \
-  harfbuzz
-```
-
-### Arch Linux
-
-```bash
-sudo pacman -S --needed pkgconf freetype2 fontconfig xclip harfbuzz
-```
+On Linux, `--to-clipboard` requires `wl-copy` (Wayland) or `xclip` (X11).
 
 ## Examples
 
@@ -92,7 +76,7 @@ Read code from clipboard, and copy the result image to clipboard
 silicon --from-clipboard -l rs --to-clipboard
 ```
 
-Specify a fallback font list and their size
+Specify a fallback font list and their size (default 26 px, use `--list-fonts` to list installed fonts)
 
 ```bash
 silicon -o main.png -l bash -f 'Hack; SimSun=31; code2000' <<EOF

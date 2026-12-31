@@ -1,513 +1,403 @@
-//! A basic font manager with fallback support
+//! Ordered font families for syntax-highlighted code.
 //!
-//! # Example
+//! ```
+//! use silicon::font::FontCollection;
 //!
-//! ```rust
-//! use image::{RgbImage, Rgb};
-//! use silicon::font::{FontCollection, FontStyle};
-//!
-//! let mut image = RgbImage::new(250, 100);
-//! let font = FontCollection::new(&[("Hack", 27.0), ("FiraCode", 27.0)]).unwrap();
-//!
-//! font.draw_text_mut(&mut image, Rgb([255, 0, 0]), 0, 0, FontStyle::REGULAR, "Hello, world");
+//! let fonts = FontCollection::new(&[("hack", 24.0)])?;
+//! assert!(FontCollection::families().contains("Hack"));
+//! # Ok::<_, silicon::error::FontError>(())
 //! ```
 use crate::error::FontError;
-#[cfg(feature = "harfbuzz")]
-use crate::hb_wrapper::{feature_from_tag, HBBuffer, HBFont};
-#[cfg(feature = "harfbuzz")]
-use anyhow::Result;
-use font_kit::canvas::{Canvas, Format, RasterizationOptions};
-use font_kit::error::{FontLoadingError, SelectionError};
-use font_kit::font::Font;
-use font_kit::hinting::HintingOptions;
-use font_kit::properties::{Stretch, Style, Weight};
-use font_kit::source::SystemSource;
-use image::{GenericImage, Pixel, Rgba, RgbaImage};
-use imageproc::definitions::Clamp;
-use imageproc::pixelops::weighted_sum;
-use pathfinder_geometry::transform2d::Transform2F;
-use std::collections::HashMap;
-use std::sync::Arc;
-use syntect::highlighting;
+use cosmic_text::{
+    fontdb::{self, Database, Query},
+    Attrs, AttrsList, Color, Family, Font, FontSystem, Hinting, LayoutLine, Metrics, ShapeLine,
+    Shaping, Style, SwashCache, Weight, Wrap,
+};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+use swash::proxy::CharmapProxy;
+use syntect::highlighting::{FontStyle, Style as Token};
+use unicode_properties::{EmojiStatus, UnicodeEmoji};
+use unicode_segmentation::UnicodeSegmentation;
 
-/// a single line text drawer
-pub trait TextLineDrawer {
-    /// get the height of the text
-    fn height(&mut self, text: &str) -> u32;
-    /// get the width of the text
-    fn width(&mut self, text: &str) -> u32;
-    /// draw the text
-    fn draw_text(
-        &mut self,
-        image: &mut RgbaImage,
-        color: Rgba<u8>,
-        x: u32,
-        y: u32,
-        font_style: FontStyle,
-        text: &str,
-    );
+#[cfg(feature = "colrv1")]
+mod colrv1;
+mod render;
+
+static SYSTEM_FONTS: LazyLock<Database> = LazyLock::new(|| {
+    let mut db = Database::new();
+    db.load_system_fonts();
+    db
+});
+
+static HACK: LazyLock<Database> = LazyLock::new(|| {
+    let mut db = Database::new();
+    for bytes in [
+        include_bytes!("../assets/fonts/Hack-Regular.ttf").as_slice(),
+        include_bytes!("../assets/fonts/Hack-Italic.ttf"),
+        include_bytes!("../assets/fonts/Hack-Bold.ttf"),
+        include_bytes!("../assets/fonts/Hack-BoldItalic.ttf"),
+    ] {
+        db.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
+    }
+    db
+});
+
+struct Face {
+    name: String,
+    font: Arc<Font>,
+    map: CharmapProxy,
+    weight: Weight,
+    style: Style,
+    size: f32,
+    presentation: Presentation,
 }
 
-impl TextLineDrawer for FontCollection {
-    fn height(&mut self, _text: &str) -> u32 {
-        self.get_font_height()
-    }
-
-    fn width(&mut self, text: &str) -> u32 {
-        self.layout(text, REGULAR).1
-    }
-
-    fn draw_text(
-        &mut self,
-        image: &mut RgbaImage,
-        color: Rgba<u8>,
-        x: u32,
-        y: u32,
-        font_style: FontStyle,
-        text: &str,
-    ) {
-        self.draw_text_mut(image, color, x, y, font_style, text);
-    }
-}
-
-/// Font style
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
-pub enum FontStyle {
-    REGULAR,
-    ITALIC,
-    BOLD,
-    BOLDITALIC,
-}
-
-impl From<highlighting::FontStyle> for FontStyle {
-    fn from(style: highlighting::FontStyle) -> Self {
-        if style.contains(highlighting::FontStyle::BOLD) {
-            if style.contains(highlighting::FontStyle::ITALIC) {
-                BOLDITALIC
-            } else {
-                BOLD
+impl Face {
+    fn load(system: &mut FontSystem, id: fontdb::ID, weight: Weight, size: f32) -> Option<Self> {
+        let font = system.get_font(id, weight)?;
+        let face = system.db().face(id)?;
+        let data = font.as_swash();
+        // Cosmic only considers exact weights (or a supported variable instance)
+        // for a named family. Use the closest static face before trying another family.
+        let weight = match data.variations().find_by_tag(u32::from_be_bytes(*b"wght")) {
+            Some(axis) if axis.min_value() <= axis.max_value() => {
+                Weight(f32::from(weight.0).clamp(axis.min_value(), axis.max_value()) as u16)
             }
-        } else if style.contains(highlighting::FontStyle::ITALIC) {
-            ITALIC
-        } else {
-            REGULAR
-        }
+            _ => face.weight,
+        };
+        Some(Self {
+            name: face.families.first()?.0.clone(),
+            map: data.charmap().proxy(),
+            presentation: presentation_of(data),
+            font,
+            weight,
+            style: face.style,
+            size,
+        })
+    }
+
+    fn covers(&self, cluster: &str) -> bool {
+        covers(self.map.materialize(&self.font.as_swash()), cluster)
+    }
+
+    fn attrs(&self, token: Token) -> Attrs<'_> {
+        let c = token.foreground;
+        Attrs::new()
+            .family(Family::Name(&self.name))
+            .weight(self.weight)
+            .style(self.style)
+            .metrics(Metrics::new(self.size, self.size))
+            .color(Color::rgba(c.r, c.g, c.b, c.a))
+            .metadata(token.font_style.contains(FontStyle::UNDERLINE) as usize)
     }
 }
 
-use pathfinder_geometry::rect::RectI;
-use pathfinder_geometry::vector::Vector2I;
-use FontStyle::*;
-
-/// A single font with specific size
-#[derive(Debug)]
-pub struct ImageFont {
-    pub fonts: HashMap<FontStyle, Font>,
-    pub size: f32,
+fn covers(map: swash::Charmap<'_>, cluster: &str) -> bool {
+    cluster.chars().all(|c| {
+        // Join controls, variation selectors and tag characters need no standalone glyph.
+        matches!(c,
+            '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{e0020}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}'
+        ) || map.map(c) != 0
+    })
 }
 
-impl Default for ImageFont {
-    /// It will use Hack font (size: 26.0) by default
-    fn default() -> Self {
-        let l = vec![
-            (
-                REGULAR,
-                include_bytes!("../assets/fonts/Hack-Regular.ttf").to_vec(),
-            ),
-            (
-                ITALIC,
-                include_bytes!("../assets/fonts/Hack-Italic.ttf").to_vec(),
-            ),
-            (
-                BOLD,
-                include_bytes!("../assets/fonts/Hack-Bold.ttf").to_vec(),
-            ),
-            (
-                BOLDITALIC,
-                include_bytes!("../assets/fonts/Hack-BoldItalic.ttf").to_vec(),
-            ),
-        ];
-        let mut fonts = HashMap::new();
-        for (style, bytes) in l {
-            let font = Font::from_bytes(Arc::new(bytes), 0).unwrap();
-            fonts.insert(style, font);
-        }
-
-        Self { fonts, size: 26.0 }
+fn presentation_of(font: swash::FontRef<'_>) -> Presentation {
+    if [*b"COLR", *b"CBDT", *b"sbix"]
+        .iter()
+        .any(|tag| font.table(u32::from_be_bytes(*tag)).is_some())
+    {
+        Presentation::Emoji
+    } else {
+        Presentation::Text
     }
 }
 
-impl ImageFont {
-    pub fn new(name: &str, size: f32) -> Result<Self, FontError> {
-        if !size.is_finite() || size <= 0.0 {
-            return Err(FontError::InvalidSize(size));
-        }
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(SelectionError::NotFound.into());
-        }
-
-        // Silicon already contains Hack font
-        if name == "Hack" {
-            let font = ImageFont {
-                size,
-                ..Default::default()
-            };
-            return Ok(font);
-        }
-
-        let family = SystemSource::new().select_family_by_name(name)?;
-        Self::from_faces(family.fonts().iter().map(|handle| handle.load()), size)
-    }
-
-    fn from_faces(
-        faces: impl IntoIterator<Item = Result<Font, FontLoadingError>>,
-        size: f32,
-    ) -> Result<Self, FontError> {
-        let mut fonts = HashMap::new();
-        let mut best = None;
-        let mut load_error = FontError::NoFonts;
-        for face in faces {
-            let font = match face {
-                Ok(font) => font,
-                Err(err) => {
-                    debug!("Skipping font face that failed to load: {}", err);
-                    load_error = err.into();
-                    continue;
-                }
-            };
-            let properties = font.properties();
-            debug!("{:?} - {:?}", font, properties);
-
-            // Prefer upright faces and the closest weight to regular (medium on ties).
-            // For the same weight, prefer the width closest to normal.
-            let rank = (
-                properties.style != Style::Normal,
-                (properties.weight.0 - Weight::NORMAL.0).abs(),
-                properties.weight != Weight::MEDIUM,
-                (properties.stretch.0 - Stretch::NORMAL.0).abs(),
-            );
-            if best.is_none_or(|previous| rank < previous) {
-                fonts.insert(REGULAR, font.clone());
-                best = Some(rank);
-            }
-
-            match properties.style {
-                Style::Normal if properties.weight == Weight::BOLD => {
-                    fonts.insert(BOLD, font);
-                }
-                Style::Italic => {
-                    if properties.weight == Weight::NORMAL {
-                        fonts.insert(ITALIC, font);
-                    } else if properties.weight == Weight::BOLD {
-                        fonts.insert(BOLDITALIC, font);
-                    } else if properties.weight == Weight::MEDIUM && !fonts.contains_key(&ITALIC) {
-                        fonts.insert(ITALIC, font);
-                    }
-                }
-                _ => (),
-            }
-        }
-
-        if fonts.is_empty() {
-            return Err(load_error);
-        }
-        Ok(Self { fonts, size })
-    }
-
-    /// Get a font by style. If there is no such a font, it will return the REGULAR font.
-    pub fn get_by_style(&self, style: FontStyle) -> &Font {
-        self.fonts
-            .get(&style)
-            .unwrap_or_else(|| self.fonts.get(&REGULAR).unwrap())
-    }
-
-    /// Get the regular font
-    pub fn get_regular(&self) -> &Font {
-        self.fonts.get(&REGULAR).unwrap()
-    }
-
-    /// Get the height of the font
-    pub fn get_font_height(&self) -> u32 {
-        let font = self.get_regular();
-        let metrics = font.metrics();
-        ((metrics.ascent - metrics.descent) / metrics.units_per_em as f32 * self.size).ceil() as u32
-    }
+#[derive(Clone, Copy, PartialEq)]
+enum Presentation {
+    Text,
+    Emoji,
 }
 
-/// A collection of font
-///
-/// It can be used to draw text on the image.
-#[derive(Debug)]
+fn presentation(cluster: &str) -> Option<Presentation> {
+    use EmojiStatus::*;
+    if cluster.is_ascii() {
+        return None;
+    }
+    if cluster.contains('\u{fe0e}') {
+        return Some(Presentation::Text);
+    }
+    let emoji = cluster.chars().any(|c| {
+        c == '\u{fe0f}'
+            || matches!(
+                c.emoji_status(),
+                EmojiPresentation
+                    | EmojiPresentationAndModifierBase
+                    | EmojiPresentationAndEmojiComponent
+                    | EmojiPresentationAndModifierAndEmojiComponent
+            )
+    }) || (cluster.contains('\u{200d}') && cluster.chars().any(|c| c.is_emoji_char()));
+    emoji.then_some(Presentation::Emoji)
+}
+
+fn presentation_fallback(
+    db: &Database,
+    cluster: &str,
+    preference: Presentation,
+) -> Option<fontdb::ID> {
+    // Prefer families with complete flag sequences over fonts that only map
+    // individual regional indicators. Still accept other installed color fonts.
+    let preferred: &[&str] = if preference == Presentation::Emoji {
+        &[
+            "Noto Color Emoji",
+            "Apple Color Emoji",
+            "Blobmoji",
+            "Segoe UI Emoji",
+        ]
+    } else {
+        &[]
+    };
+    let candidates = preferred.iter().filter_map(|name| {
+        db.query(&Query {
+            families: &[Family::Name(name)],
+            ..Query::default()
+        })
+    });
+    let regular =
+        |face: &&fontdb::FaceInfo| face.weight == Weight::NORMAL && face.style == Style::Normal;
+    let faces = db
+        .faces()
+        .filter(regular)
+        .chain(db.faces().filter(|face| !regular(face)));
+    candidates.chain(faces.map(|face| face.id)).find(|&id| {
+        db.with_face_data(id, |data, index| {
+            swash::FontRef::from_index(data, index as usize).is_some_and(|font| {
+                presentation_of(font) == preference && covers(font.charmap(), cluster)
+            })
+        }) == Some(true)
+    })
+}
+
+/// A font list in priority order, with per-family sizes in pixels.
 pub struct FontCollection {
-    fonts: Vec<ImageFont>,
+    system: FontSystem,
+    faces: HashMap<(Weight, Style), Vec<Face>>,
+    size: f32,
+    fallback: Option<&'static LazyLock<Database>>,
+    presentations: HashMap<String, Option<Face>>,
+    cache: SwashCache,
+    #[cfg(feature = "colrv1")]
+    colr: colrv1::Cache,
 }
 
 impl Default for FontCollection {
     fn default() -> Self {
-        Self {
-            fonts: vec![ImageFont::default()],
-        }
+        Self::new(&[("Hack", 26.0)]).expect("bundled Hack font")
     }
 }
 
 impl FontCollection {
-    /// Create a FontCollection with several fonts.
-    pub fn new<S: AsRef<str>>(font_list: &[(S, f32)]) -> Result<Self, FontError> {
-        let mut fonts = vec![];
-        for (name, size) in font_list {
-            let name = name.as_ref();
-            match ImageFont::new(name, *size) {
-                Ok(font) => fonts.push(font),
-                Err(err) => eprintln!("[warning] Failed to load font `{}`: {}", name, err),
-            }
-        }
+    /// List installed family names, including the bundled Hack family.
+    pub fn families() -> BTreeSet<String> {
+        SYSTEM_FONTS
+            .faces()
+            .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+            .chain(["Hack".to_owned()])
+            .collect()
+    }
+
+    /// Match families case-insensitively. Unavailable families are skipped with
+    /// a warning. An empty list, invalid size or no usable family is an error.
+    pub fn new<S: AsRef<str>>(fonts: &[(S, f32)]) -> Result<Self, FontError> {
+        Self::from_database(&SYSTEM_FONTS, fonts)
+    }
+
+    fn from_database<S: AsRef<str>>(
+        catalog: &'static LazyLock<Database>,
+        fonts: &[(S, f32)],
+    ) -> Result<Self, FontError> {
         if fonts.is_empty() {
-            return Err(FontError::NoFonts);
+            return Err(FontError::EmptyList);
         }
-        Ok(Self { fonts })
-    }
-
-    fn glyph_for_char(&self, c: char, style: FontStyle) -> Option<(u32, &ImageFont, &Font)> {
-        for font in &self.fonts {
-            let result = font.get_by_style(style);
-            if let Some(id) = result.glyph_for_char(c) {
-                return Some((id, font, result));
+        let mut db = HACK.clone();
+        // Keep Cosmic's matching database small until a cluster needs system fallback.
+        let mut families = Vec::new();
+        for (name, size) in fonts {
+            let name = name.as_ref().trim();
+            if !size.is_finite() || *size <= 0.0 {
+                return Err(FontError::InvalidSize {
+                    family: name.to_owned(),
+                    size: *size,
+                });
             }
-        }
-        eprintln!("[warning] No font found for character `{}`", c);
-        None
-    }
-
-    /// get max height of all the fonts
-    pub fn get_font_height(&self) -> u32 {
-        self.fonts
-            .iter()
-            .map(|font| font.get_font_height())
-            .max()
-            .unwrap()
-    }
-
-    #[cfg(feature = "harfbuzz")]
-    fn shape_text(&self, font: &mut HBFont, text: &str) -> Result<Vec<u32>> {
-        // feature tags
-        let features = vec![
-            feature_from_tag("kern")?,
-            feature_from_tag("clig")?,
-            feature_from_tag("liga")?,
-        ];
-        let mut buf = HBBuffer::new()?;
-        buf.add_str(text);
-        buf.guess_segments_properties();
-        font.shape(&buf, features.as_slice());
-        let hb_infos = buf.get_glyph_infos();
-        let mut glyph_ids = Vec::new();
-        for info in hb_infos.iter() {
-            glyph_ids.push(info.codepoint);
-        }
-        Ok(glyph_ids)
-    }
-
-    #[cfg(feature = "harfbuzz")]
-    fn split_by_font(&self, text: &str, style: FontStyle) -> Vec<(&ImageFont, &Font, String)> {
-        let mut result: Vec<(&ImageFont, &Font, String)> = vec![];
-        for c in text.chars() {
-            if let Some((_, imfont, font)) = self.glyph_for_char(c, style) {
-                if result.is_empty() || !std::ptr::eq(result.last().unwrap().0, imfont) {
-                    result.push((imfont, font, String::new()));
-                }
-                if std::ptr::eq(result.last().unwrap().0, imfont) {
-                    result.last_mut().unwrap().2.push(c);
+            let lower = name.to_lowercase();
+            let matches = |face: &fontdb::FaceInfo| {
+                face.families.iter().any(|(n, _)| n.to_lowercase() == lower)
+            };
+            if !db.faces().any(matches) {
+                for face in catalog.faces().filter(|face| matches(face)) {
+                    db.push_face_info(face.clone());
                 }
             }
+            let family = db
+                .faces()
+                .flat_map(|face| &face.families)
+                .find(|(n, _)| n.to_lowercase() == lower)
+                .map(|(name, _)| name.clone());
+            families.push((family.unwrap_or_else(|| name.to_owned()), *size));
         }
-        log::trace!("{:#?}", &result);
-        result
-    }
-
-    #[cfg(feature = "harfbuzz")]
-    fn layout(&self, text: &str, style: FontStyle) -> (Vec<PositionedGlyph>, u32) {
-        let mut delta_x = 0;
-        let height = self.get_font_height();
-
-        let mut glyphs = Vec::with_capacity(text.len());
-        for (imfont, font, text) in self.split_by_font(text, style) {
-            let mut hb_font = HBFont::new(font);
-            // apply font features especially ligature with a shape engine
-            let Ok(shaped_glyphs) = self.shape_text(&mut hb_font, &text) else {
+        let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".into());
+        let mut system = FontSystem::new_with_locale_and_db(locale, db);
+        let mut faces = HashMap::<_, Vec<Face>>::new();
+        let mut primary = None;
+        for (name, size) in families {
+            let query = Query {
+                families: &[Family::Name(&name)],
+                ..Query::default()
+            };
+            let regular = system.db().query(&query);
+            let Some(regular) = regular.filter(|id| system.get_font(*id, Weight::NORMAL).is_some())
+            else {
+                eprintln!("[warning] Could not load font family '{name}', skipping it");
                 continue;
             };
-            glyphs.extend(shaped_glyphs.into_iter().filter_map(|id| {
-                PositionedGlyph::layout(font, id, imfont.size, &mut delta_x, height)
-            }));
-        }
-
-        (glyphs, delta_x)
-    }
-
-    #[cfg(not(feature = "harfbuzz"))]
-    fn layout(&self, text: &str, style: FontStyle) -> (Vec<PositionedGlyph>, u32) {
-        let mut delta_x = 0;
-        let height = self.get_font_height();
-
-        let glyphs = text
-            .chars()
-            .filter_map(|c| {
-                let (id, imfont, font) = self.glyph_for_char(c, style)?;
-                PositionedGlyph::layout(font, id, imfont.size, &mut delta_x, height)
-            })
-            .collect();
-
-        (glyphs, delta_x)
-    }
-
-    /// Get the width of the given text
-    pub fn get_text_len(&self, text: &str) -> u32 {
-        self.layout(text, REGULAR).1
-    }
-
-    /// Draw the text to a image
-    /// return the width of written text
-    pub fn draw_text_mut<I>(
-        &self,
-        image: &mut I,
-        color: I::Pixel,
-        x: u32,
-        y: u32,
-        style: FontStyle,
-        text: &str,
-    ) -> u32
-    where
-        I: GenericImage,
-        <I::Pixel as Pixel>::Subpixel: Into<f32> + Clamp<f32>,
-    {
-        let metrics = self.fonts[0].get_regular().metrics();
-        let offset =
-            (metrics.descent / metrics.units_per_em as f32 * self.fonts[0].size).round() as i32;
-
-        let (glyphs, width) = self.layout(text, style);
-
-        for glyph in glyphs {
-            glyph.draw(offset, |px, py, v| {
-                if v <= f32::EPSILON {
-                    return;
+            primary.get_or_insert(size);
+            for weight in [Weight::NORMAL, Weight::BOLD] {
+                for style in [Style::Normal, Style::Italic] {
+                    let best = system.db().query(&Query {
+                        weight,
+                        style,
+                        ..query
+                    });
+                    let candidates = faces.entry((weight, style)).or_default();
+                    for id in best
+                        .filter(|&id| id != regular)
+                        .into_iter()
+                        .chain([regular])
+                    {
+                        if let Some(face) = Face::load(&mut system, id, weight, size) {
+                            candidates.push(face);
+                        }
+                    }
                 }
-                let (x, y) = ((px + x as i32) as u32, (py + y as i32) as u32);
-                let pixel = image.get_pixel(x, y);
-                let weighted_color = weighted_sum(pixel, color, 1.0 - v, v);
-                image.put_pixel(x, y, weighted_color);
-            })
+            }
         }
-
-        width
-    }
-}
-
-#[derive(Debug)]
-struct PositionedGlyph {
-    id: u32,
-    font: Font,
-    size: f32,
-    position: Vector2I,
-    raster_rect: RectI,
-}
-
-impl PositionedGlyph {
-    fn layout(font: &Font, id: u32, size: f32, x: &mut u32, height: u32) -> Option<Self> {
-        let origin = Vector2I::new(*x as i32, height as i32);
-        let advance = font.advance(id).ok()?;
-        *x += (advance / font.metrics().units_per_em as f32 * size)
-            .x()
-            .ceil() as u32;
-        let raster_rect = font
-            .raster_bounds(
-                id,
-                size,
-                Transform2F::default(),
-                HintingOptions::None,
-                RasterizationOptions::GrayscaleAa,
-            )
-            .ok()?;
-        Some(Self {
-            id,
-            font: font.clone(),
-            size,
-            position: origin + raster_rect.origin(),
-            raster_rect,
+        Ok(Self {
+            system,
+            faces,
+            size: primary.ok_or(FontError::NoUsableFonts)?,
+            fallback: Some(catalog),
+            presentations: HashMap::new(),
+            cache: SwashCache::new(),
+            #[cfg(feature = "colrv1")]
+            colr: colrv1::Cache::default(),
         })
     }
 
-    fn draw<O: FnMut(i32, i32, f32)>(&self, offset: i32, mut o: O) {
-        let mut canvas = Canvas::new(self.raster_rect.size(), Format::A8);
-
-        // don't rasterize whitespace(https://github.com/pcwalton/font-kit/issues/7)
-        if canvas.size != Vector2I::new(0, 0) {
-            if let Err(err) = self.font.rasterize_glyph(
-                &mut canvas,
-                self.id,
-                self.size,
-                Transform2F::from_translation(-self.raster_rect.origin().to_f32()),
-                HintingOptions::None,
-                RasterizationOptions::GrayscaleAa,
-            ) {
-                warn!("Failed to rasterize glyph {}: {}", self.id, err);
-                return;
+    fn select(&mut self, cluster: &str, flags: FontStyle) -> &Face {
+        let weight = if flags.contains(FontStyle::BOLD) {
+            Weight::BOLD
+        } else {
+            Weight::NORMAL
+        };
+        let style = if flags.contains(FontStyle::ITALIC) {
+            Style::Italic
+        } else {
+            Style::Normal
+        };
+        let faces = &self.faces[&(weight, style)];
+        let preference = presentation(cluster);
+        let mut first = None;
+        for face in faces {
+            if face.covers(cluster) {
+                if preference.is_none_or(|p| p == face.presentation) {
+                    return face;
+                }
+                first.get_or_insert(face);
             }
         }
-
-        for y in (0..self.raster_rect.height()).rev() {
-            let (row_start, row_end) =
-                (y as usize * canvas.stride, (y + 1) as usize * canvas.stride);
-            let row = &canvas.pixels[row_start..row_end];
-
-            for x in 0..self.raster_rect.width() {
-                let val = f32::from(row[x as usize]) / 255.0;
-                let px = self.position.x() + x;
-                let py = self.position.y() + y + offset;
-
-                o(px, py, val);
+        // A default emoji presentation alone needn't trigger a system scan
+        // when a requested font already covers the character (e.g. Hack's ◽).
+        if let Some(face) = first {
+            if cluster.chars().nth(1).is_none() {
+                return face;
             }
         }
+        if let Some(catalog) = self.fallback.take() {
+            let db = self.system.db_mut();
+            let loaded: HashSet<_> = db.faces().map(|f| f.post_script_name.clone()).collect();
+            for face in catalog
+                .faces()
+                .filter(|f| !loaded.contains(&f.post_script_name))
+            {
+                db.push_face_info(face.clone());
+            }
+        }
+        if let Some(preference) = preference {
+            let system = &mut self.system;
+            let size = self.size;
+            let preferred = self
+                .presentations
+                .entry(cluster.to_owned())
+                .or_insert_with(|| {
+                    let id = presentation_fallback(system.db(), cluster, preference)?;
+                    Face::load(system, id, Weight::NORMAL, size)
+                });
+            if let Some(face) = preferred {
+                return face;
+            }
+        }
+        // For other scripts Cosmic applies its platform and script fallback lists.
+        first.unwrap_or(&faces[0])
+    }
+
+    pub(crate) fn layout(&mut self, tokens: &[(Token, &str)], tab: &str) -> LayoutLine {
+        let mut text = String::new();
+        let mut spans = Vec::with_capacity(tokens.len());
+        for &(style, part) in tokens {
+            for c in part.chars() {
+                match c {
+                    '\t' => text.push_str(tab),
+                    // A ShapeLine must be one bidi paragraph, even for mixed RTL/LTR input.
+                    '\n'
+                    | '\r'
+                    | '\u{b}'
+                    | '\u{c}'
+                    | '\u{1c}'..='\u{1e}'
+                    | '\u{85}'
+                    | '\u{2028}'
+                    | '\u{2029}' => (),
+                    _ => text.push(c),
+                }
+            }
+            spans.push((text.len(), style));
+        }
+
+        // Use the style at the start of a grapheme, even if a syntax boundary
+        // cuts through a combining sequence. Coalesce runs before allocating attributes.
+        let mut attrs = AttrsList::new(&Attrs::new());
+        let mut span = 0;
+        let mut previous = None;
+        for (i, cluster) in text.grapheme_indices(true) {
+            while i >= spans[span].0 {
+                span += 1;
+            }
+            let token = spans[span].1;
+            let face = self.select(cluster, token.font_style);
+            let key = (face.font.id(), face.weight, token);
+            if previous != Some(key) {
+                // A later span replaces only the tail of this one.
+                attrs.add_span(i..text.len(), &face.attrs(token));
+                previous = Some(key);
+            }
+        }
+        ShapeLine::new(&mut self.system, &text, &attrs, Shaping::Advanced, 4)
+            .layout(self.size, None, Wrap::None, None, None, Hinting::Disabled)
+            .pop()
+            .expect("unwrapped layout always includes an empty line")
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reject_invalid_font_sizes() {
-        for size in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            assert!(ImageFont::new("Hack", size).is_err());
-        }
-    }
-
-    #[test]
-    fn regular_falls_back_to_an_available_face() {
-        let hack = ImageFont::default();
-        let regular = hack.get_regular().clone();
-        let italic = hack.get_by_style(ITALIC).clone();
-        let bold = hack.get_by_style(BOLD).clone();
-        let family = ImageFont::from_faces([Ok(regular), Ok(bold.clone())], 26.0).unwrap();
-        assert_eq!(family.get_regular().properties().weight, Weight::NORMAL);
-
-        let faces = [Ok(italic.clone()), Err(FontLoadingError::Parse), Ok(bold)];
-        let upright = ImageFont::from_faces(faces, 26.0).unwrap();
-        assert_eq!(upright.get_regular().properties().style, Style::Normal);
-        let italic_only = ImageFont::from_faces([Ok(italic)], 26.0).unwrap();
-        assert_eq!(
-            italic_only.get_by_style(BOLD).properties().style,
-            Style::Italic
-        );
-    }
-
-    #[test]
-    fn collection_requires_at_least_one_usable_font() {
-        assert!(FontCollection::new::<&str>(&[]).is_err());
-        let missing = ("SiliconMissingTestFont", 26.0);
-        assert!(FontCollection::new(&[missing]).is_err());
-        let fonts = FontCollection::new(&[missing, ("Hack", 26.0)]).unwrap();
-        assert!(fonts.get_font_height() > 0);
-        assert!(fonts.get_text_len("Hello") > 0);
-    }
-}
+mod tests;

@@ -15,26 +15,26 @@ name = "silicon"
 required-features = ["bin"]
 
 [features]
-default = ["bin", "harfbuzz"]
+default = ["bin", "colrv1"]
 bin = ["structopt", "env_logger", "shell-words", "arboard"]
 # Keep existing library users that explicitly enabled this feature working.
 anyhow = []
-harfbuzz = ["harfbuzz-sys", "font-kit/loader-freetype-default", "font-kit/source-fontconfig-default"]
+colrv1 = ["cosmic-text/peniko", "dep:vello_cpu"]
 
 [dependencies]
 anyhow = "1.0.105"
 dirs = "7.0.0"
 imageproc = { version = "0.27.0", default-features = false }
 colorgrad = { version = "0.7", default-features = false, features = ["named-colors"] }
-pathfinder_geometry = "0.5.1"
-log = "0.4.35"
+cosmic-text = "0.19"
+swash = "0.2"
+sys-locale = "0.3"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }
+unicode-segmentation = "1.12"
+vello_cpu = { version = "0.5", optional = true, default-features = false, features = ["std", "text", "u8_pipeline"] }
 lazy_static = "1.5.1"
 shell-words = { version = "1.1.1", optional = true }
 rayon = "1.12.0"
-# Pin to 0.13.1: font-kit >= 0.13.2 omits freetype-sys from loader-freetype on macOS
-font-kit = "=0.13.1"
-harfbuzz-sys = { version = "0.6.1", optional = true }
-pathfinder_simd = "0.5.7"
 
 [dependencies.image]
 version = "0.25.10"

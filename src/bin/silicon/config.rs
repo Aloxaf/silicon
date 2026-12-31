@@ -3,7 +3,6 @@ use arboard::Clipboard;
 use colorgrad::{CatmullRomGradient, GradientBuilder};
 use image::Rgba;
 use silicon::directories::PROJECT_DIRS;
-use silicon::font::FontCollection;
 use silicon::formatter::{ImageFormatter, ImageFormatterBuilder};
 use silicon::utils::{Background, ShadowAdder, ToRgba};
 use std::ffi::OsString;
@@ -300,7 +299,7 @@ impl Config {
         }
     }
 
-    pub fn get_formatter(&self) -> Result<ImageFormatter<FontCollection>, Error> {
+    pub fn get_formatter(&self) -> Result<ImageFormatter, Error> {
         let formatter = ImageFormatterBuilder::new()
             .line_pad(self.line_pad)
             .window_controls(!self.no_window_controls)
