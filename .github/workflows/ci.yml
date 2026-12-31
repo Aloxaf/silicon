@@ -75,13 +75,13 @@ jobs:
         if: matrix.lint
         run: cargo clippy --locked --target ${{ matrix.target }} --all-features
 
-      - name: Check without COLRv1
+      - name: Test without COLRv1
         if: matrix.lint
-        run: cargo check --locked --target ${{ matrix.target }} --no-default-features --features bin
+        run: cargo test --locked --target ${{ matrix.target }} --no-default-features --features bin -- --nocapture
 
-      - name: Check library-only build
+      - name: Test library-only build
         if: matrix.lint
-        run: cargo check --locked --target ${{ matrix.target }} --no-default-features
+        run: cargo test --locked --target ${{ matrix.target }} --no-default-features -- --nocapture
 
       - name: Cargo check
         run: cargo check --locked --target ${{ matrix.target }}
