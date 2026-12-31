@@ -1,14 +1,13 @@
-use font_kit::error::{FontLoadingError, SelectionError};
 use std::error::Error;
 use std::fmt::{self, Display};
 use std::num::ParseIntError;
 
-#[derive(Debug)]
+/// An invalid or unusable font list.
+#[derive(Debug, PartialEq)]
 pub enum FontError {
-    InvalidSize(f32),
-    NoFonts,
-    SelectionError(SelectionError),
-    FontLoadingError(FontLoadingError),
+    EmptyList,
+    NoUsableFonts,
+    InvalidSize { family: String, size: f32 },
 }
 
 impl Error for FontError {}
@@ -16,25 +15,15 @@ impl Error for FontError {}
 impl Display for FontError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            FontError::InvalidSize(size) => {
-                write!(f, "Expected a positive finite font size, got {}", size)
+            Self::EmptyList => write!(f, "Specify at least one font family"),
+            Self::NoUsableFonts => write!(f, "None of the requested fonts could be loaded"),
+            Self::InvalidSize { family, size } => {
+                write!(
+                    f,
+                    "Expected a positive finite size for '{family}', got {size}"
+                )
             }
-            FontError::NoFonts => write!(f, "No usable fonts could be loaded"),
-            FontError::SelectionError(e) => write!(f, "Font error: {}", e),
-            FontError::FontLoadingError(e) => write!(f, "Font error: {}", e),
         }
-    }
-}
-
-impl From<SelectionError> for FontError {
-    fn from(e: SelectionError) -> Self {
-        FontError::SelectionError(e)
-    }
-}
-
-impl From<FontLoadingError> for FontError {
-    fn from(e: FontLoadingError) -> Self {
-        FontError::FontLoadingError(e)
     }
 }
 

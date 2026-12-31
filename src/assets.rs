@@ -70,7 +70,7 @@ mod tests {
         let syntaxes: SyntaxSet = dumps::from_binary(DEFAULT_SYNTAXSET);
         let themes: ThemeSet = dumps::from_binary(DEFAULT_THEMESET);
         let rust = syntaxes.find_syntax_by_token("rs").unwrap();
-        let mut formatter = ImageFormatterBuilder::<&str>::new()
+        let mut formatter = ImageFormatterBuilder::new()
             .line_number(false)
             .window_controls(false)
             .round_corner(false)

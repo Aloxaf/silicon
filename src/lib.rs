@@ -1,4 +1,5 @@
-//! `silicon` is a tool to create beautiful image of your source code.
+//! Render syntax-highlighted code to an RGBA image. The default formatter uses
+//! embedded Hack at 26 px and looks up installed fonts for missing characters.
 //!
 //! # Example
 //!
@@ -26,23 +27,17 @@
 //!     .unwrap();
 //!
 //! let mut formatter = ImageFormatterBuilder::new()
-//!     .font(vec![("Hack", 26.0)])
 //!     .shadow_adder(ShadowAdder::default())
 //!     .build()
 //!     .unwrap();
 //! let image = formatter.format(&highlight, theme);
 //!
-//! image.save("hello.png").unwrap();
+//! assert!(image.width() > 0);
 //! ```
-#[macro_use]
-extern crate log;
-
 pub mod assets;
 pub mod blur;
 pub mod directories;
 pub mod error;
 pub mod font;
 pub mod formatter;
-#[cfg(feature = "harfbuzz")]
-pub mod hb_wrapper;
 pub mod utils;
