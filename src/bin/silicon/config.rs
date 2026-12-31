@@ -108,7 +108,12 @@ pub struct Config {
     pub background: Rgba<u8>,
 
     /// Gradient background. eg. 'seagreen, #b4dA55, rgb(0, 125, 200)'
-    #[structopt(long, value_name = "CSS-GRADIENT", conflicts_with = "background", parse(try_from_str = parse_str_gradient))]
+    #[structopt(
+        long,
+        value_name = "CSS-GRADIENT",
+        conflicts_with_all = &["background", "background-image"],
+        parse(try_from_str = parse_str_gradient)
+    )]
     pub gradient: Option<CatmullRomGradient>,
 
     /// Gradient angle (in degrees)
