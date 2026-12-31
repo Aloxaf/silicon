@@ -15,7 +15,6 @@ use crate::error::FontError;
 #[cfg(feature = "harfbuzz")]
 use crate::hb_wrapper::{feature_from_tag, HBBuffer, HBFont};
 use anyhow::Result;
-use conv::ValueInto;
 use font_kit::canvas::{Canvas, Format, RasterizationOptions};
 use font_kit::font::Font;
 use font_kit::hinting::HintingOptions;
@@ -392,7 +391,7 @@ impl FontCollection {
     ) -> u32
     where
         I: GenericImage,
-        <I::Pixel as Pixel>::Subpixel: ValueInto<f32> + Clamp<f32>,
+        <I::Pixel as Pixel>::Subpixel: Into<f32> + Clamp<f32>,
     {
         let metrics = self.fonts[0].get_regular().metrics();
         let offset =
@@ -402,7 +401,7 @@ impl FontCollection {
 
         for glyph in glyphs {
             glyph.draw(offset, |px, py, v| {
-                if v <= std::f32::EPSILON {
+                if v <= f32::EPSILON {
                     return;
                 }
                 let (x, y) = ((px + x as i32) as u32, (py + y as i32) as u32);

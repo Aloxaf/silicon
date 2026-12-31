@@ -10,13 +10,13 @@ use syntect::util::LinesWithEndings;
 #[cfg(target_os = "windows")]
 use {
     clipboard_win::{formats, Clipboard, Setter},
-    image::ImageOutputFormat,
+    image::ImageFormat,
 };
 #[cfg(target_os = "macos")]
-use {image::ImageOutputFormat, pasteboard::Pasteboard};
+use {image::ImageFormat, pasteboard::Pasteboard};
 
 #[cfg(target_os = "linux")]
-use {image::ImageOutputFormat, std::process::Command};
+use {image::ImageFormat, std::process::Command};
 
 mod config;
 use crate::config::{config_file, get_args_from_config_file, Config};
@@ -35,7 +35,7 @@ pub fn dump_image_to_clipboard(image: &DynamicImage) -> Result<(), Error> {
                 .spawn()?;
 
             let mut cursor = Cursor::new(Vec::new());
-            image.write_to(&mut cursor, ImageOutputFormat::Png)?;
+            image.write_to(&mut cursor, ImageFormat::Png)?;
 
             {
                 let stdin = command.stdin.as_mut().unwrap();
@@ -48,7 +48,7 @@ pub fn dump_image_to_clipboard(image: &DynamicImage) -> Result<(), Error> {
         }
         _ => {
             let mut temp = tempfile::NamedTempFile::new()?;
-            image.write_to(&mut temp, ImageOutputFormat::Png)?;
+            image.write_to(&mut temp, ImageFormat::Png)?;
 
             Command::new(r#"xclip"#)
                 .args([
@@ -68,7 +68,7 @@ pub fn dump_image_to_clipboard(image: &DynamicImage) -> Result<(), Error> {
 #[cfg(target_os = "macos")]
 pub fn dump_image_to_clipboard(image: &DynamicImage) -> Result<(), Error> {
     let mut temp = tempfile::NamedTempFile::new()?;
-    image.write_to(&mut temp, ImageOutputFormat::Png)?;
+    image.write_to(&mut temp, ImageFormat::Png)?;
     unsafe {
         Pasteboard::Image.copy(temp.path().to_str().unwrap());
     }
@@ -83,7 +83,7 @@ pub fn dump_image_to_clipboard(image: &DynamicImage) -> Result<(), Error> {
     // of windows doesn't support it.
     let image = DynamicImage::ImageRgb8(image.to_rgb8());
 
-    image.write_to(&mut temp, ImageOutputFormat::Bmp)?;
+    image.write_to(&mut temp, ImageFormat::Bmp)?;
 
     let _clip =
         Clipboard::new_attempts(10).map_err(|e| format_err!("Couldn't open clipboard: {}", e))?;
