@@ -224,6 +224,10 @@ pub struct Config {
     #[structopt(long, value_name = "WIDTH", default_value = "4")]
     pub tab_width: u8,
 
+    /// Wrap long lines at this many columns (0 disables wrapping).
+    #[structopt(long, value_name = "COLUMNS")]
+    pub wrap_width: Option<u32>,
+
     /// The syntax highlight theme. It can be a theme name or path to a .tmTheme file.
     #[structopt(long, value_name = "THEME", default_value = "Dracula")]
     pub theme: String,
@@ -325,6 +329,7 @@ impl Config {
             .round_corner(!self.no_round_corner)
             .shadow_adder(self.get_shadow_adder()?)
             .tab_width(self.tab_width)
+            .wrap_width(self.wrap_width)
             .highlight_lines(self.highlight_lines.clone().unwrap_or_default())
             .line_offset(self.line_offset)
             .code_pad_right(self.code_pad_right);
@@ -414,6 +419,15 @@ mod tests {
 
         assert_eq!(config.theme, "Nord");
         assert_eq!(config.output, Some("new.png".into()));
+    }
+
+    #[test]
+    fn cli_can_disable_configured_wrapping() {
+        let args = ["silicon", "-c", "--wrap-width", "80"];
+        assert_eq!(Config::from_iter_safe(args).unwrap().wrap_width, Some(80));
+        let cli = ["--wrap-width", "0"];
+        let config = Config::from_iter_safe(args.iter().chain(&cli)).unwrap();
+        assert_eq!(config.wrap_width, Some(0));
     }
 
     #[test]

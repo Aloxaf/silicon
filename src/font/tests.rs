@@ -225,3 +225,47 @@ fn automatic_emoji_fallback_uses_the_primary_size() {
         );
     }
 }
+
+#[test]
+fn wrapping_keeps_ligatures_and_emoji_intact() {
+    let mut fonts = fonts(&[("Silicon Text", 24.0), ("Silicon Color", 40.0)]);
+    let plain = Token::default();
+    let other = Token {
+        font_style: FontStyle::UNDERLINE,
+        ..plain
+    };
+    for (left, right) in [
+        ("f", "i"),
+        ("👩", "\u{200d}💻"),
+        ("🇨", "🇳"),
+        ("❤", "\u{fe0f}"),
+    ] {
+        let rows = fonts.layout_lines(
+            &[(plain, "A"), (plain, left), (other, right)],
+            "",
+            Some(1.0),
+        );
+        let whole = fonts.layout(&[(plain, &format!("{left}{right}"))], "");
+        assert_eq!(rows.len(), 2, "{left}{right}");
+        assert_eq!(rows[1].w, whole.w);
+        assert_eq!(
+            paint(&mut fonts, &rows[1], [0; 4]),
+            paint(&mut fonts, &whole, [0; 4])
+        );
+    }
+}
+
+#[test]
+fn wrapped_rtl_clusters_stay_inside_their_rows() {
+    let mut fonts = fonts(&[("Silicon Text", 24.0), ("Silicon Color", 40.0)]);
+    // Only one of the flag's two glyphs fits beside the first letter.
+    let rows = fonts.layout_lines(&[(Token::default(), "ש🇨🇳ב12")], "", Some(44.0));
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        let mut right = row.w;
+        for glyph in row.glyphs {
+            assert!(glyph.x >= 0.0 && glyph.x + glyph.w <= right + 0.001);
+            right = glyph.x;
+        }
+    }
+}

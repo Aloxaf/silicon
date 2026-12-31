@@ -92,6 +92,12 @@ Highlight specified line
 silicon main.rs -o main.png --highlight-lines '1;3-4'
 ```
 
+Wrap long lines at 80 columns (use `--wrap-width 0` to override wrapping in your config)
+
+```bash
+silicon main.rs -o main.png --wrap-width 80
+```
+
 Custom the image
 
 ```bash

@@ -10,8 +10,8 @@
 use crate::error::FontError;
 use cosmic_text::{
     fontdb::{self, Database, Query},
-    Attrs, AttrsList, Color, Family, Font, FontSystem, Hinting, LayoutLine, Metrics, ShapeLine,
-    Shaping, Style, SwashCache, Weight, Wrap,
+    Align, Attrs, AttrsList, Color, Family, Font, FontSystem, Hinting, LayoutLine, Metrics,
+    ShapeLine, Shaping, Style, SwashCache, Weight, Wrap,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -352,7 +352,30 @@ impl FontCollection {
         first.unwrap_or(&faces[0])
     }
 
+    pub(crate) fn column_width(&mut self) -> f32 {
+        for cell in ["0", " "] {
+            if self.faces[&(Weight::NORMAL, Style::Normal)][0].covers(cell) {
+                let width = self.layout(&[(Token::default(), cell)], "").w;
+                if width > 0.0 {
+                    return width;
+                }
+            }
+        }
+        self.size * 0.6
+    }
+
     pub(crate) fn layout(&mut self, tokens: &[(Token, &str)], tab: &str) -> LayoutLine {
+        self.layout_lines(tokens, tab, None)
+            .pop()
+            .expect("unwrapped layout always includes an empty line")
+    }
+
+    pub(crate) fn layout_lines(
+        &mut self,
+        tokens: &[(Token, &str)],
+        tab: &str,
+        max_width: Option<f32>,
+    ) -> Vec<LayoutLine> {
         let mut text = String::new();
         let mut spans = Vec::with_capacity(tokens.len());
         for &(style, part) in tokens {
@@ -392,11 +415,96 @@ impl FontCollection {
                 previous = Some(key);
             }
         }
-        ShapeLine::new(&mut self.system, &text, &attrs, Shaping::Advanced, 4)
-            .layout(self.size, None, Wrap::None, None, None, Hinting::Disabled)
-            .pop()
-            .expect("unwrapped layout always includes an empty line")
+        let mut line = ShapeLine::new(&mut self.system, &text, &attrs, Shaping::Advanced, 4);
+        let Some(width) = max_width else {
+            return line.layout(self.size, None, Wrap::None, None, None, Hinting::Disabled);
+        };
+        keep_indent_with_word(&mut line, self.size, width);
+        let mut rows = line.layout(
+            self.size,
+            Some(width),
+            Wrap::WordOrGlyph,
+            Some(Align::Left),
+            None,
+            Hinting::Disabled,
+        );
+        rows.dedup_by(rejoin_cluster);
+        if line.rtl {
+            // Cosmic emits glyphs right to left, even in embedded LTR runs.
+            // Align oversized glyphs and both rows of a rejoined cluster to the left.
+            for row in &mut rows {
+                let mut x = 0.0;
+                for glyph in row.glyphs.iter_mut().rev() {
+                    glyph.x = x;
+                    x += glyph.w;
+                }
+            }
+        }
+        rows
     }
+}
+
+// Cosmic treats each leading space as a word break. Keep the indent with the
+// first word so an oversized word doesn't leave a row of just spaces behind.
+fn keep_indent_with_word(line: &mut ShapeLine, size: f32, width: f32) {
+    let Some(span) = line.spans.first_mut() else {
+        return;
+    };
+    if line.rtl || span.level.is_rtl() {
+        return;
+    }
+    let words = &mut span.words;
+    let indent = words.iter().take_while(|word| word.blank).count();
+    if indent == 0 {
+        return;
+    }
+    // Reserve room for at least the first glyph. On whitespace-only lines,
+    // keep the last space as the word so the line still occupies one row.
+    let first = indent.min(words.len() - 1);
+    let mut used = words[first].glyphs.first().map_or(0.0, |g| g.width(size));
+    let mut glyphs: Vec<_> = words
+        .drain(..first)
+        .flat_map(|word| word.glyphs)
+        .take_while(|g| {
+            used += g.width(size);
+            used <= width
+        })
+        .collect();
+    glyphs.append(&mut words[0].glyphs);
+    words[0].glyphs = glyphs;
+}
+
+// Glyph wrapping can split a single cluster, e.g. a flag rendered as two
+// regional indicators, or an oversized emoji and its variation selector.
+fn rejoin_cluster(next: &mut LayoutLine, prev: &mut LayoutLine) -> bool {
+    let Some(last) = prev.glyphs.last() else {
+        return false;
+    };
+    let split = next
+        .glyphs
+        .iter()
+        .take_while(|g| g.start == last.start)
+        .count();
+    if split == 0 {
+        return false;
+    }
+    let mut moved = 0.0;
+    for mut glyph in next.glyphs.drain(..split) {
+        glyph.x += prev.w;
+        moved += glyph.w;
+        prev.glyphs.push(glyph);
+    }
+    prev.w += moved;
+    if next.glyphs.is_empty() {
+        prev.max_ascent = prev.max_ascent.max(next.max_ascent);
+        prev.max_descent = prev.max_descent.max(next.max_descent);
+        return true;
+    }
+    next.w -= moved;
+    for glyph in &mut next.glyphs {
+        glyph.x -= moved;
+    }
+    false
 }
 
 #[cfg(test)]

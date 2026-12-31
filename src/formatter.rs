@@ -34,6 +34,7 @@ struct Options {
     round_corner: bool,
     shadow_adder: Option<ShadowAdder>,
     tab_width: u8,
+    wrap_width: Option<u32>,
     line_offset: u32,
 }
 
@@ -49,6 +50,7 @@ impl Default for Options {
             round_corner: true,
             shadow_adder: None,
             tab_width: 4,
+            wrap_width: None,
             line_offset: 0,
         }
     }
@@ -135,6 +137,13 @@ impl ImageFormatterBuilder {
         self
     }
 
+    /// Wrap code at the given number of primary font columns.
+    /// Both `None` (the default) and `Some(0)` disable wrapping.
+    pub fn wrap_width(mut self, width: Option<u32>) -> Self {
+        self.options.wrap_width = width.filter(|&w| w > 0);
+        self
+    }
+
     /// Build an [`ImageFormatter`].
     pub fn build(self) -> Result<ImageFormatter, FontError> {
         let font = if self.font.is_empty() {
@@ -201,9 +210,15 @@ impl ImageFormatter {
         let foreground = resolve(foreground, 7);
         let background = resolve(background, 0).to_rgba();
         let tab = " ".repeat(options.tab_width as usize);
+        // Allow for rounding when summing fractional glyph advances.
+        let max_width = options
+            .wrap_width
+            .map(|n| font.column_width() * (n as f32 + 0.01));
+        let mut rows = Vec::with_capacity(v.len());
         let lines: Vec<_> = v
             .iter()
             .map(|tokens| {
+                let start = rows.len();
                 if terminal {
                     let resolved: Vec<_> = tokens
                         .iter()
@@ -212,10 +227,11 @@ impl ImageFormatter {
                             (style, text)
                         })
                         .collect();
-                    font.layout(&resolved, &tab)
+                    rows.extend(font.layout_lines(&resolved, &tab, max_width));
                 } else {
-                    font.layout(tokens, &tab)
+                    rows.extend(font.layout_lines(tokens, &tab, max_width));
                 }
+                start..rows.len()
             })
             .collect();
         let mut numbers = Vec::new();
@@ -240,7 +256,7 @@ impl ImageFormatter {
         let space = font.layout(&[(Style::default(), " ")], &tab);
         let mut ascent = space.max_ascent;
         let mut descent = space.max_descent;
-        for line in lines.iter().chain(&numbers) {
+        for line in rows.iter().chain(&numbers) {
             ascent = ascent.max(line.max_ascent);
             descent = descent.max(line.max_descent);
         }
@@ -259,7 +275,7 @@ impl ImageFormatter {
             TITLE_PAD
         };
         let mut bar_height = if options.window_controls { 40 } else { 0 };
-        let mut content_width = left + width(&lines);
+        let mut content_width = left + width(&rows);
         if let Some(line) = &title {
             bar_height = 40.max((line.max_ascent + line.max_descent).ceil() as u32);
             content_width = content_width.max(title_x + line.w.ceil() as u32 + TITLE_PAD);
@@ -270,7 +286,7 @@ impl ImageFormatter {
             TITLE_PAD + bar_height + 20
         };
         let width = (content_width + options.code_pad_right).max(150);
-        let height = top + row * lines.len().max(1) as u32 + CODE_PAD;
+        let height = top + row * rows.len().max(1) as u32 + CODE_PAD;
         let mut image = RgbaImage::from_pixel(width, height, background);
 
         if !options.highlight_lines.is_empty() {
@@ -281,17 +297,22 @@ impl ImageFormatter {
             let highlight = RgbaImage::from_pixel(width, row, color);
             for &n in &options.highlight_lines {
                 if (1..=lines.len() as u32).contains(&n) {
-                    copy_alpha(&highlight, &mut image, 0, top + (n - 1) * row);
+                    for i in lines[n as usize - 1].clone() {
+                        copy_alpha(&highlight, &mut image, 0, top + i as u32 * row);
+                    }
                 }
             }
         }
-        for (i, line) in lines.iter().enumerate() {
-            let baseline = top + i as u32 * row + ascent.ceil() as u32;
+        for (i, range) in lines.iter().enumerate() {
+            let mut baseline = top + range.start as u32 * row + ascent.ceil() as u32;
             if let Some(number) = numbers.get(i) {
                 let x = left - 2 * NUMBER_PAD - number.w.ceil() as u32;
                 font.draw(&mut image, x, baseline, number);
             }
-            font.draw(&mut image, left, baseline, line);
+            for line in &rows[range.clone()] {
+                font.draw(&mut image, left, baseline, line);
+                baseline += row;
+            }
         }
         if let Some(line) = title {
             let baseline = (bar_height as f32 + line.max_ascent - line.max_descent) / 2.0;
@@ -327,6 +348,131 @@ impl ImageFormatter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plain() -> ImageFormatterBuilder {
+        ImageFormatterBuilder::new()
+            .window_controls(false)
+            .round_corner(false)
+            .line_number(false)
+    }
+
+    fn render(builder: ImageFormatterBuilder, lines: &[&str]) -> RgbaImage {
+        let style = Style {
+            foreground: Color::WHITE,
+            ..Style::default()
+        };
+        let lines: Vec<_> = lines.iter().map(|&s| vec![(style, s)]).collect();
+        let mut theme = Theme::default();
+        theme.settings.background = Some(Color::BLACK);
+        theme.settings.foreground = Some(Color::WHITE);
+        builder.build().unwrap().format(&lines, &theme)
+    }
+
+    #[test]
+    fn wrapping_is_opt_in_and_fits_the_content() {
+        let exact = "a".repeat(80);
+        let long = format!("{exact}b");
+        let wrapped = || plain().wrap_width(Some(80));
+        for text in ["short", &exact, "שלום"] {
+            assert_eq!(render(wrapped(), &[text]), render(plain(), &[text]));
+        }
+        let full = render(plain(), &[&long]);
+        assert_eq!(render(plain().wrap_width(Some(0)), &[&long]), full);
+        let split = render(wrapped(), &[&long]);
+        assert!(split.width() < full.width() && split.height() > full.height());
+        assert_eq!(split, render(plain(), &[&exact, "b"]));
+        let titled = || plain().window_title(Some("A long window title".into()));
+        assert_eq!(
+            render(titled().wrap_width(Some(1)), &["x"]),
+            render(titled(), &["x"])
+        );
+    }
+
+    #[test]
+    fn indentation_stays_with_the_first_word() {
+        for len in [38, 45] {
+            let word = "a".repeat(len);
+            let code = format!("\t{word}");
+            let first = format!("    {}", &word[..36]);
+            assert_eq!(
+                render(plain().wrap_width(Some(40)), &[&code]),
+                render(plain(), &[&first, &word[36..]])
+            );
+        }
+        assert_eq!(
+            render(plain().wrap_width(Some(4)), &["        ", "    ab"]),
+            render(plain(), &["", "   a", "b"])
+        );
+    }
+
+    #[test]
+    fn numbers_and_highlights_follow_logical_lines() {
+        let numbered = |n| plain().line_number(true).line_offset(n);
+        let wrapped = render(numbered(41).wrap_width(Some(4)), &["abcdefgh", "ij"]);
+        let numbers = render(numbered(41), &["abcd", "ij"]);
+        let row = wrapped.height() - numbers.height();
+        let gutter = |image: &RgbaImage, i| {
+            image::imageops::crop_imm(image, 0, CODE_PAD + i * row, 60, row).to_image()
+        };
+        assert_eq!(gutter(&wrapped, 0), gutter(&numbers, 0));
+        assert!(gutter(&wrapped, 1)
+            .pixels()
+            .all(|p| p == wrapped.get_pixel(0, 0)));
+        assert_eq!(gutter(&wrapped, 2), gutter(&numbers, 1));
+        assert_ne!(
+            gutter(&wrapped, 0),
+            gutter(&render(numbered(10), &["abcd"]), 0)
+        );
+
+        let highlighted = render(
+            plain().wrap_width(Some(4)).highlight_lines(vec![2]),
+            &["a", "bcde fgh", "i"],
+        );
+        assert_eq!(
+            highlighted,
+            render(
+                plain().highlight_lines(vec![2, 3]),
+                &["a", "bcde", "fgh", "i"]
+            )
+        );
+        assert_ne!(highlighted, render(plain(), &["a", "bcde", "fgh", "i"]));
+    }
+
+    #[test]
+    fn wrapping_preserves_styles_and_wide_characters() {
+        let normal = Style::default();
+        let accent = Style {
+            foreground: Color {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+            font_style: FontStyle::UNDERLINE,
+            ..normal
+        };
+        let theme = Theme::default();
+        let mut wrapped = plain().wrap_width(Some(3)).build().unwrap();
+        let mut unwrapped = plain().build().unwrap();
+        let code = [vec![(normal, "abe"), (accent, "\u{301}cdef")]];
+        let lines = [
+            vec![(normal, "abé")],
+            vec![(accent, "cde")],
+            vec![(accent, "f")],
+        ];
+        assert_eq!(
+            wrapped.format(&code, &theme),
+            unwrapped.format(&lines, &theme)
+        );
+        for text in ["中", "👩‍💻", "🇨🇳", "❤️", "ש"] {
+            assert_eq!(
+                render(plain().wrap_width(Some(1)), &[text]),
+                render(plain(), &[text]),
+                "{}",
+                text
+            );
+        }
+    }
 
     #[test]
     fn empty_input_and_large_titles_keep_their_own_space() {
