@@ -9,19 +9,19 @@ links and use that version's entries for the GitHub release notes. -->
 ### Fixed
 
 - `--highlight-lines` now darkens the highlight on light themes such as `GitHub`
-  instead of saturating to white.
+  instead of saturating to white. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 - Outdated syntax/theme caches missing `Plain Text` now warn and fall back to
   the built-in assets instead of failing on plain-text rendering or hiding new
-  built-in themes.
+  built-in themes. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 - Saving to an unsupported image format no longer truncates an existing output
-  file, and write errors are no longer silently ignored when saving images.
+  file, and write errors are no longer silently ignored when saving images. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 - Empty color values (such as `--background ""`) now return an error instead of
-  panicking.
+  panicking. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 - Malformed config files now print a warning to stderr instead of being
-  silently ignored.
+  silently ignored. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 - Read-only or unavailable `HOME` environments no longer panic on read-only
   commands or rendering; cache directories are only created when running
-  `--build-cache`.
+  `--build-cache`. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 
 ## [0.6.0](https://github.com/Aloxaf/silicon/releases/tag/v0.6.0) - 2026-12-31
 
