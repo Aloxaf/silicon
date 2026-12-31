@@ -4,6 +4,9 @@ extern crate anyhow;
 use anyhow::Error;
 use image::{DynamicImage, RgbaImage};
 use std::env;
+use std::fmt::Display;
+use std::io::{self, Write};
+use std::process::ExitCode;
 use structopt::StructOpt;
 use syntect::easy::HighlightLines;
 use syntect::util::LinesWithEndings;
@@ -11,7 +14,7 @@ use syntect::util::LinesWithEndings;
 #[cfg(target_os = "linux")]
 use {
     image::ImageFormat,
-    std::io::{Cursor, Write},
+    std::io::Cursor,
     std::process::{Command, Stdio},
 };
 
@@ -90,6 +93,17 @@ pub fn dump_image_to_clipboard(_image: RgbaImage) -> Result<(), Error> {
     ))
 }
 
+fn print_lines(lines: impl IntoIterator<Item = impl Display>) -> Result<(), Error> {
+    let mut stdout = io::stdout().lock();
+    for line in lines {
+        match writeln!(stdout, "{}", line) {
+            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => break,
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), Error> {
     let mut args = get_args_from_config_file();
     let mut args_cli = std::env::args_os();
@@ -110,19 +124,12 @@ fn run() -> Result<(), Error> {
         }
         return Ok(());
     } else if config.list_themes {
-        for i in ts.themes.keys() {
-            println!("{}", i);
-        }
-        return Ok(());
+        return print_lines(ts.themes.keys());
     } else if config.list_fonts {
         let source = font_kit::source::SystemSource::new();
-        for font in source.all_families().unwrap_or_default() {
-            println!("{}", font);
-        }
-        return Ok(());
+        return print_lines(source.all_families()?);
     } else if config.config_file {
-        println!("{}", config_file().to_string_lossy());
-        return Ok(());
+        return print_lines([config_file().display()]);
     }
 
     let (syntax, code) = config.get_source_code(&ps)?;
@@ -151,10 +158,12 @@ fn run() -> Result<(), Error> {
     Ok(())
 }
 
-fn main() {
+fn main() -> ExitCode {
     env_logger::init();
 
     if let Err(e) = run() {
         eprintln!("[error] {}", e);
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }

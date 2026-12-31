@@ -14,11 +14,13 @@
 use crate::error::FontError;
 #[cfg(feature = "harfbuzz")]
 use crate::hb_wrapper::{feature_from_tag, HBBuffer, HBFont};
+#[cfg(feature = "harfbuzz")]
 use anyhow::Result;
 use font_kit::canvas::{Canvas, Format, RasterizationOptions};
+use font_kit::error::{FontLoadingError, SelectionError};
 use font_kit::font::Font;
 use font_kit::hinting::HintingOptions;
-use font_kit::properties::{Properties, Style, Weight};
+use font_kit::properties::{Stretch, Style, Weight};
 use font_kit::source::SystemSource;
 use image::{GenericImage, Pixel, Rgba, RgbaImage};
 use imageproc::definitions::Clamp;
@@ -137,6 +139,14 @@ impl Default for ImageFont {
 
 impl ImageFont {
     pub fn new(name: &str, size: f32) -> Result<Self, FontError> {
+        if !size.is_finite() || size <= 0.0 {
+            return Err(FontError::InvalidSize(size));
+        }
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(SelectionError::NotFound.into());
+        }
+
         // Silicon already contains Hack font
         if name == "Hack" {
             let font = ImageFont {
@@ -146,30 +156,45 @@ impl ImageFont {
             return Ok(font);
         }
 
-        let mut fonts = HashMap::new();
-
         let family = SystemSource::new().select_family_by_name(name)?;
-        let handles = family.fonts();
+        Self::from_faces(family.fonts().iter().map(|handle| handle.load()), size)
+    }
 
-        debug!("{:?}", handles);
-
-        for handle in handles {
-            let font = handle.load()?;
-
-            let properties: Properties = font.properties();
-
+    fn from_faces(
+        faces: impl IntoIterator<Item = Result<Font, FontLoadingError>>,
+        size: f32,
+    ) -> Result<Self, FontError> {
+        let mut fonts = HashMap::new();
+        let mut best = None;
+        let mut load_error = FontError::NoFonts;
+        for face in faces {
+            let font = match face {
+                Ok(font) => font,
+                Err(err) => {
+                    debug!("Skipping font face that failed to load: {}", err);
+                    load_error = err.into();
+                    continue;
+                }
+            };
+            let properties = font.properties();
             debug!("{:?} - {:?}", font, properties);
 
-            // cannot use match because `Weight` didn't derive `Eq`
+            // Prefer upright faces and the closest weight to regular (medium on ties).
+            // For the same weight, prefer the width closest to normal.
+            let rank = (
+                properties.style != Style::Normal,
+                (properties.weight.0 - Weight::NORMAL.0).abs(),
+                properties.weight != Weight::MEDIUM,
+                (properties.stretch.0 - Stretch::NORMAL.0).abs(),
+            );
+            if best.is_none_or(|previous| rank < previous) {
+                fonts.insert(REGULAR, font.clone());
+                best = Some(rank);
+            }
+
             match properties.style {
-                Style::Normal => {
-                    if properties.weight == Weight::NORMAL {
-                        fonts.insert(REGULAR, font);
-                    } else if properties.weight == Weight::BOLD {
-                        fonts.insert(BOLD, font);
-                    } else if properties.weight == Weight::MEDIUM && !fonts.contains_key(&REGULAR) {
-                        fonts.insert(REGULAR, font);
-                    }
+                Style::Normal if properties.weight == Weight::BOLD => {
+                    fonts.insert(BOLD, font);
                 }
                 Style::Italic => {
                     if properties.weight == Weight::NORMAL {
@@ -184,6 +209,9 @@ impl ImageFont {
             }
         }
 
+        if fonts.is_empty() {
+            return Err(load_error);
+        }
         Ok(Self { fonts, size })
     }
 
@@ -231,8 +259,11 @@ impl FontCollection {
             let name = name.as_ref();
             match ImageFont::new(name, *size) {
                 Ok(font) => fonts.push(font),
-                Err(err) => eprintln!("[error] Error occurs when load font `{}`: {}", name, err),
+                Err(err) => eprintln!("[warning] Failed to load font `{}`: {}", name, err),
             }
+        }
+        if fonts.is_empty() {
+            return Err(FontError::NoFonts);
         }
         Ok(Self { fonts })
     }
@@ -303,28 +334,12 @@ impl FontCollection {
         for (imfont, font, text) in self.split_by_font(text, style) {
             let mut hb_font = HBFont::new(font);
             // apply font features especially ligature with a shape engine
-            let shaped_glyphs = self.shape_text(&mut hb_font, &text).unwrap();
-            glyphs.extend(shaped_glyphs.iter().map(|id| {
-                let raster_rect = font
-                    .raster_bounds(
-                        *id,
-                        imfont.size,
-                        Transform2F::default(),
-                        HintingOptions::None,
-                        RasterizationOptions::GrayscaleAa,
-                    )
-                    .unwrap();
-                let position = Vector2I::new(delta_x as i32, height as i32) + raster_rect.origin();
-                delta_x += Self::get_glyph_width(font, *id, imfont.size);
-
-                PositionedGlyph {
-                    id: *id,
-                    font: font.clone(),
-                    size: imfont.size,
-                    raster_rect,
-                    position,
-                }
-            }))
+            let Ok(shaped_glyphs) = self.shape_text(&mut hb_font, &text) else {
+                continue;
+            };
+            glyphs.extend(shaped_glyphs.into_iter().filter_map(|id| {
+                PositionedGlyph::layout(font, id, imfont.size, &mut delta_x, height)
+            }));
         }
 
         (glyphs, delta_x)
@@ -338,39 +353,12 @@ impl FontCollection {
         let glyphs = text
             .chars()
             .filter_map(|c| {
-                self.glyph_for_char(c, style).map(|(id, imfont, font)| {
-                    let raster_rect = font
-                        .raster_bounds(
-                            id,
-                            imfont.size,
-                            Transform2F::default(),
-                            HintingOptions::None,
-                            RasterizationOptions::GrayscaleAa,
-                        )
-                        .unwrap();
-                    let position =
-                        Vector2I::new(delta_x as i32, height as i32) + raster_rect.origin();
-                    delta_x += Self::get_glyph_width(font, id, imfont.size);
-
-                    PositionedGlyph {
-                        id,
-                        font: font.clone(),
-                        size: imfont.size,
-                        raster_rect,
-                        position,
-                    }
-                })
+                let (id, imfont, font) = self.glyph_for_char(c, style)?;
+                PositionedGlyph::layout(font, id, imfont.size, &mut delta_x, height)
             })
             .collect();
 
         (glyphs, delta_x)
-    }
-
-    /// Get the width of the given glyph
-    fn get_glyph_width(font: &Font, id: u32, size: f32) -> u32 {
-        let metrics = font.metrics();
-        let advance = font.advance(id).unwrap();
-        (advance / metrics.units_per_em as f32 * size).x().ceil() as u32
     }
 
     /// Get the width of the given text
@@ -425,21 +413,46 @@ struct PositionedGlyph {
 }
 
 impl PositionedGlyph {
+    fn layout(font: &Font, id: u32, size: f32, x: &mut u32, height: u32) -> Option<Self> {
+        let origin = Vector2I::new(*x as i32, height as i32);
+        let advance = font.advance(id).ok()?;
+        *x += (advance / font.metrics().units_per_em as f32 * size)
+            .x()
+            .ceil() as u32;
+        let raster_rect = font
+            .raster_bounds(
+                id,
+                size,
+                Transform2F::default(),
+                HintingOptions::None,
+                RasterizationOptions::GrayscaleAa,
+            )
+            .ok()?;
+        Some(Self {
+            id,
+            font: font.clone(),
+            size,
+            position: origin + raster_rect.origin(),
+            raster_rect,
+        })
+    }
+
     fn draw<O: FnMut(i32, i32, f32)>(&self, offset: i32, mut o: O) {
         let mut canvas = Canvas::new(self.raster_rect.size(), Format::A8);
 
         // don't rasterize whitespace(https://github.com/pcwalton/font-kit/issues/7)
         if canvas.size != Vector2I::new(0, 0) {
-            self.font
-                .rasterize_glyph(
-                    &mut canvas,
-                    self.id,
-                    self.size,
-                    Transform2F::from_translation(-self.raster_rect.origin().to_f32()),
-                    HintingOptions::None,
-                    RasterizationOptions::GrayscaleAa,
-                )
-                .unwrap();
+            if let Err(err) = self.font.rasterize_glyph(
+                &mut canvas,
+                self.id,
+                self.size,
+                Transform2F::from_translation(-self.raster_rect.origin().to_f32()),
+                HintingOptions::None,
+                RasterizationOptions::GrayscaleAa,
+            ) {
+                warn!("Failed to rasterize glyph {}: {}", self.id, err);
+                return;
+            }
         }
 
         for y in (0..self.raster_rect.height()).rev() {
@@ -455,5 +468,46 @@ impl PositionedGlyph {
                 o(px, py, val);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_invalid_font_sizes() {
+        for size in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(ImageFont::new("Hack", size).is_err());
+        }
+    }
+
+    #[test]
+    fn regular_falls_back_to_an_available_face() {
+        let hack = ImageFont::default();
+        let regular = hack.get_regular().clone();
+        let italic = hack.get_by_style(ITALIC).clone();
+        let bold = hack.get_by_style(BOLD).clone();
+        let family = ImageFont::from_faces([Ok(regular), Ok(bold.clone())], 26.0).unwrap();
+        assert_eq!(family.get_regular().properties().weight, Weight::NORMAL);
+
+        let faces = [Ok(italic.clone()), Err(FontLoadingError::Parse), Ok(bold)];
+        let upright = ImageFont::from_faces(faces, 26.0).unwrap();
+        assert_eq!(upright.get_regular().properties().style, Style::Normal);
+        let italic_only = ImageFont::from_faces([Ok(italic)], 26.0).unwrap();
+        assert_eq!(
+            italic_only.get_by_style(BOLD).properties().style,
+            Style::Italic
+        );
+    }
+
+    #[test]
+    fn collection_requires_at_least_one_usable_font() {
+        assert!(FontCollection::new::<&str>(&[]).is_err());
+        let missing = ("SiliconMissingTestFont", 26.0);
+        assert!(FontCollection::new(&[missing]).is_err());
+        let fonts = FontCollection::new(&[missing, ("Hack", 26.0)]).unwrap();
+        assert!(fonts.get_font_height() > 0);
+        assert!(fonts.get_text_len("Hello") > 0);
     }
 }
