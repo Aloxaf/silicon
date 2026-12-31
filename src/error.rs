@@ -5,6 +5,8 @@ use std::num::ParseIntError;
 
 #[derive(Debug)]
 pub enum FontError {
+    InvalidSize(f32),
+    NoFonts,
     SelectionError(SelectionError),
     FontLoadingError(FontLoadingError),
 }
@@ -14,6 +16,10 @@ impl Error for FontError {}
 impl Display for FontError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
+            FontError::InvalidSize(size) => {
+                write!(f, "Expected a positive finite font size, got {}", size)
+            }
+            FontError::NoFonts => write!(f, "No usable fonts could be loaded"),
             FontError::SelectionError(e) => write!(f, "Font error: {}", e),
             FontError::FontLoadingError(e) => write!(f, "Font error: {}", e),
         }
