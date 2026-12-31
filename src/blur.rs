@@ -23,16 +23,15 @@ impl SharedMutPtr {
 pub fn gaussian_blur(image: RgbaImage, sigma: f32) -> RgbaImage {
     let (width, height) = image.dimensions();
     let mut raw = image.into_raw();
-    let len = raw.len();
 
     // fastblur::gaussian_blur only accepts Vec<[u8; 4]>
-    unsafe {
-        raw.set_len(len / 4);
-
-        let ptr = &mut *(&mut raw as *mut Vec<u8> as *mut Vec<[u8; 4]>);
-        gaussian_blur_impl(ptr, width as usize, height as usize, sigma);
-
-        raw.set_len(len);
+    {
+        // SAFETY: [u8; 4] has size 4 and alignment 1, same as 4 contiguous u8.
+        // raw.len() == width * height * 4, guaranteed by RgbaImage::into_raw().
+        let pixels: &mut [[u8; 4]] = unsafe {
+            std::slice::from_raw_parts_mut(raw.as_mut_ptr().cast::<[u8; 4]>(), raw.len() / 4)
+        };
+        gaussian_blur_impl(pixels, width as usize, height as usize, sigma);
     }
 
     RgbaImage::from_raw(width, height, raw).unwrap()
@@ -290,10 +289,10 @@ fn box_blur_horz(
             val_a += isize::from(bb[3]);
         }
         if blur_radius > width {
-            val_r += (blur_radius - height) as isize * isize::from(lv[0]);
-            val_g += (blur_radius - height) as isize * isize::from(lv[1]);
-            val_b += (blur_radius - height) as isize * isize::from(lv[2]);
-            val_a += (blur_radius - height) as isize * isize::from(lv[3]);
+            val_r += (blur_radius - width) as isize * isize::from(lv[0]);
+            val_g += (blur_radius - width) as isize * isize::from(lv[1]);
+            val_b += (blur_radius - width) as isize * isize::from(lv[2]);
+            val_a += (blur_radius - width) as isize * isize::from(lv[3]);
         }
 
         // Process the left side where we need pixels from beyond the left edge
@@ -372,4 +371,16 @@ fn round(mut x: f32) -> f32 {
     x += 12_582_912.0;
     x -= 12_582_912.0;
     x
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::blur::gaussian_blur;
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn gaussian_blur_preserves_uniform_color_on_narrow_images() {
+        let image = RgbaImage::from_pixel(2, 9, Rgba([32, 64, 128, 255]));
+        assert_eq!(gaussian_blur(image.clone(), 4.0), image);
+    }
 }
