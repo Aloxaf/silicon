@@ -2,7 +2,6 @@ use anyhow::{Context, Error};
 use arboard::Clipboard;
 use colorgrad::{CatmullRomGradient, GradientBuilder};
 use image::Rgba;
-use silicon::directories::PROJECT_DIRS;
 use silicon::formatter::{ImageFormatter, ImageFormatterBuilder};
 use silicon::utils::{Background, ShadowAdder, ToRgba};
 use std::ffi::{OsStr, OsString};
@@ -15,28 +14,45 @@ use structopt::StructOpt;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
 
-pub fn config_file() -> PathBuf {
-    std::env::var("SILICON_CONFIG_PATH")
-        .ok()
+pub fn config_file() -> Option<PathBuf> {
+    std::env::var_os("SILICON_CONFIG_PATH")
         .map(PathBuf::from)
         .filter(|config_path| config_path.is_file())
-        .unwrap_or_else(|| PROJECT_DIRS.config_dir().join("config"))
+        .or_else(|| silicon::directories::config_dir().map(|dir| dir.join("config")))
+}
+
+fn parse_config_args(content: &str) -> Result<Vec<OsString>, (usize, shell_words::ParseError)> {
+    let mut args = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let words = shell_words::split(line).map_err(|err| (idx + 1, err))?;
+        args.extend(words.into_iter().map(OsString::from));
+    }
+    Ok(args)
 }
 
 pub fn get_args_from_config_file() -> Vec<OsString> {
-    let args = std::fs::read_to_string(config_file())
-        .ok()
-        .and_then(|content| {
-            content
-                .split('\n')
-                .map(|line| line.trim())
-                .filter(|line| !line.starts_with('#') && !line.is_empty())
-                .map(shell_words::split)
-                .collect::<Result<Vec<_>, _>>()
-                .ok()
-        })
-        .unwrap_or_default();
-    args.iter().flatten().map(OsString::from).collect()
+    let Some(path) = config_file() else {
+        return Vec::new();
+    };
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    match parse_config_args(&content) {
+        Ok(args) => args,
+        Err((line, err)) => {
+            eprintln!(
+                "[warning] Failed to parse config file {} (line {}): {}",
+                path.display(),
+                line,
+                err
+            );
+            Vec::new()
+        }
+    }
 }
 
 fn parse_str_color(s: &str) -> Result<Rgba<u8>, Error> {
@@ -320,10 +336,7 @@ fn resolve_syntax<'a>(
         );
     }
     let plain_text = ps.find_syntax_by_name("Plain Text").with_context(|| {
-        format!(
-            "Plain Text syntax missing. Move {} aside before rebuilding the cache.",
-            PROJECT_DIRS.cache_dir().join("syntaxes.bin").display()
-        )
+        "Plain Text syntax missing. Run `silicon --build-cache` to rebuild the cache."
     })?;
     Ok((plain_text, language.is_none()))
 }
@@ -428,7 +441,7 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_font_str, parse_selection, resolve_syntax, Config};
+    use super::{parse_config_args, parse_font_str, parse_selection, resolve_syntax, Config};
     use std::path::Path;
     use structopt::StructOpt;
     use syntect::{dumps, parsing::SyntaxSet};
@@ -568,5 +581,18 @@ mod tests {
         ] {
             assert!(parse_font_str(spec).is_err(), "accepted {:?}", spec);
         }
+    }
+
+    #[test]
+    fn parse_config_args_handles_comments_and_reports_syntax_errors() {
+        let valid = "# comment\n--theme \"Solarized (light)\"\n\n--no-line-number\n";
+        assert_eq!(
+            parse_config_args(valid).unwrap(),
+            ["--theme", "Solarized (light)", "--no-line-number"]
+        );
+
+        let broken = "--no-line-number\n# comment\n--theme \"Dracula\n";
+        let (line, _) = parse_config_args(broken).unwrap_err();
+        assert_eq!(line, 3);
     }
 }
