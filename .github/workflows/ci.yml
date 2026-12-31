@@ -32,6 +32,12 @@ jobs:
             lint: true
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            musl: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            musl: true
           - target: aarch64-apple-darwin
             os: macos-latest
           - target: x86_64-apple-darwin
@@ -46,6 +52,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          targets: ${{ matrix.target }}
           components: ${{ matrix.lint && 'rustfmt, clippy' || '' }}
 
       - name: Cache Cargo
@@ -53,24 +60,31 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      - name: Install musl tools
+        if: matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          echo "TARGET_CC=musl-gcc" >> "$GITHUB_ENV"
+
       - name: Cargo fmt
         if: matrix.lint
         run: cargo fmt -- --check
 
       - name: Cargo clippy
         if: matrix.lint
-        run: cargo clippy --all-features
+        run: cargo clippy --locked --target ${{ matrix.target }} --all-features
 
       - name: Check without COLRv1
         if: matrix.lint
-        run: cargo check --no-default-features --features bin
+        run: cargo check --locked --target ${{ matrix.target }} --no-default-features --features bin
 
       - name: Check library-only build
         if: matrix.lint
-        run: cargo check --no-default-features
+        run: cargo check --locked --target ${{ matrix.target }} --no-default-features
 
       - name: Cargo check
-        run: cargo check
+        run: cargo check --locked --target ${{ matrix.target }}
 
       - name: Cargo test
-        run: cargo test -- --nocapture
+        run: cargo test --locked --target ${{ matrix.target }} -- --nocapture
