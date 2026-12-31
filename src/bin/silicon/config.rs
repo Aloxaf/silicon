@@ -53,18 +53,21 @@ fn parse_str_gradient(s: &str) -> Result<CatmullRomGradient, Error> {
         .map_err(|_| format_err!("Invalid CSS gradient: `{}`", s))
 }
 
-fn parse_font_str(s: &str) -> Vec<(String, f32)> {
-    let mut result = vec![];
-    for font in s.split(';') {
-        let tmp = font.split('=').collect::<Vec<_>>();
-        let font_name = tmp[0].to_owned();
-        let font_size = tmp
-            .get(1)
-            .map(|s| s.parse::<f32>().unwrap())
-            .unwrap_or(26.0);
-        result.push((font_name, font_size));
-    }
-    result
+fn parse_font_str(s: &str) -> Result<FontList, Error> {
+    s.split(';')
+        .map(|font| {
+            let (name, size) = font.split_once('=').unwrap_or((font, "26"));
+            let name = name.trim();
+            ensure!(!name.is_empty(), "Font name cannot be empty");
+            let size = size
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|size| size.is_finite() && *size > 0.0)
+                .ok_or_else(|| format_err!("Expected a positive finite font size in `{}`", font))?;
+            Ok((name.to_owned(), size))
+        })
+        .collect()
 }
 
 fn parse_line_range(s: &str) -> Result<Vec<u32>, ParseIntError> {
@@ -133,7 +136,7 @@ pub struct Config {
     pub file: Option<PathBuf>,
 
     /// The fallback font list. eg. 'Hack; SimSun=31'
-    #[structopt(long, short, value_name = "FONT", parse(from_str = parse_font_str))]
+    #[structopt(long, short, value_name = "FONT", parse(try_from_str = parse_font_str))]
     pub font: Option<FontList>,
 
     /// Lines to highlight. eg. '1-3;4'
@@ -339,6 +342,39 @@ impl Config {
                 .map(|p| p.to_string_lossy().replacen('~', &home_dir, 1).into())
         } else {
             self.output.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_font_str;
+
+    #[test]
+    fn parse_fallback_fonts() {
+        assert_eq!(
+            parse_font_str("Hack; Fira Code=24.5").unwrap(),
+            [("Hack".to_owned(), 26.0), ("Fira Code".to_owned(), 24.5)]
+        );
+    }
+
+    #[test]
+    fn reject_malformed_fonts() {
+        for spec in [
+            "",
+            " ",
+            "=20",
+            "Hack;",
+            "Hack;;Fira",
+            "Hack=",
+            "Hack=20=30",
+            "Hack=abc",
+            "Hack=NaN",
+            "Hack=inf",
+            "Hack=0",
+            "Hack=-1",
+        ] {
+            assert!(parse_font_str(spec).is_err(), "accepted {:?}", spec);
         }
     }
 }
