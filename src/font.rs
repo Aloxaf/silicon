@@ -209,15 +209,26 @@ impl FontCollection {
             .collect()
     }
 
-    /// Match families case-insensitively. Unavailable families are skipped with
-    /// a warning. An empty list, invalid size or no usable family is an error.
+    /// Match families case-insensitively, including CSS generic families
+    /// (`serif`, `sans-serif`, `cursive`, `fantasy`, `monospace`). Unavailable
+    /// families are skipped with a warning. An empty list, invalid size or no
+    /// usable family is an error.
     pub fn new<S: AsRef<str>>(fonts: &[(S, f32)]) -> Result<Self, FontError> {
-        Self::from_database(&SYSTEM_FONTS, fonts)
+        Self::from_database_with(&SYSTEM_FONTS, fonts, true)
     }
 
+    #[cfg(test)]
     fn from_database<S: AsRef<str>>(
         catalog: &'static LazyLock<Database>,
         fonts: &[(S, f32)],
+    ) -> Result<Self, FontError> {
+        Self::from_database_with(catalog, fonts, false)
+    }
+
+    fn from_database_with<S: AsRef<str>>(
+        catalog: &'static LazyLock<Database>,
+        fonts: &[(S, f32)],
+        use_fontconfig: bool,
     ) -> Result<Self, FontError> {
         if fonts.is_empty() {
             return Err(FontError::EmptyList);
@@ -233,7 +244,9 @@ impl FontCollection {
                     size: *size,
                 });
             }
-            let lower = name.to_lowercase();
+            let resolved = generic_family(name)
+                .and_then(|generic| resolve_generic(catalog, &db, generic, use_fontconfig));
+            let lower = resolved.as_deref().unwrap_or(name).to_lowercase();
             let matches = |face: &fontdb::FaceInfo| {
                 face.families.iter().any(|(n, _)| n.to_lowercase() == lower)
             };
@@ -507,6 +520,212 @@ fn rejoin_cluster(next: &mut LayoutLine, prev: &mut LayoutLine) -> bool {
         glyph.x -= moved;
     }
     false
+}
+
+fn generic_family(name: &str) -> Option<Family<'static>> {
+    match name.to_ascii_lowercase().as_str() {
+        "serif" => Some(Family::Serif),
+        "sans-serif" => Some(Family::SansSerif),
+        "cursive" => Some(Family::Cursive),
+        "fantasy" => Some(Family::Fantasy),
+        "monospace" => Some(Family::Monospace),
+        _ => None,
+    }
+}
+
+fn fallback_families(generic: Family<'static>) -> &'static [&'static str] {
+    match generic {
+        Family::Monospace => &[
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+            "Liberation Mono",
+            "Menlo",
+            "SF Mono",
+            "Consolas",
+            "Courier New",
+            "FreeMono",
+            "Nimbus Mono PS",
+            "Courier",
+            "Hack",
+        ],
+        Family::Serif => &[
+            "Noto Serif",
+            "DejaVu Serif",
+            "Liberation Serif",
+            "Times New Roman",
+            "Times",
+            "Georgia",
+            "FreeSerif",
+            "Nimbus Roman",
+        ],
+        Family::SansSerif => &[
+            "Noto Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Adwaita Sans",
+            "Helvetica Neue",
+            "Helvetica",
+            "Arial",
+            "Segoe UI",
+            "FreeSans",
+            "Nimbus Sans",
+        ],
+        Family::Cursive => &[
+            "Comic Sans MS",
+            "Apple Chancery",
+            "Zapfino",
+            "URW Chancery L",
+            "Chancery URW",
+            "Noto Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Helvetica",
+            "Arial",
+            "Segoe UI",
+        ],
+        Family::Fantasy => &[
+            "Impact",
+            "Papyrus",
+            "Copperplate",
+            "Noto Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Helvetica",
+            "Arial",
+            "Segoe UI",
+        ],
+        Family::Name(_) => &[],
+    }
+}
+
+fn find_family<'a>(db: &'a Database, name: &str) -> Option<&'a str> {
+    let lower = name.to_lowercase();
+    db.faces()
+        .flat_map(|face| &face.families)
+        .find(|(n, _)| n.to_lowercase() == lower)
+        .map(|(name, _)| name.as_str())
+}
+
+fn resolve_generic(
+    catalog: &Database,
+    bundled: &Database,
+    generic: Family<'static>,
+    use_fontconfig: bool,
+) -> Option<String> {
+    if use_fontconfig {
+        if let Some(family) = resolve_with_fontconfig(catalog, bundled, generic) {
+            return Some(family);
+        }
+    }
+    std::iter::once(catalog.family_name(&generic))
+        .chain(fallback_families(generic).iter().copied())
+        .find_map(|candidate| {
+            find_family(catalog, candidate).or_else(|| find_family(bundled, candidate))
+        })
+        .map(str::to_owned)
+}
+
+// fontdb's built-in fontconfig parser ignores `<match>` rules and keeps only the
+// last `<alias>`, so shell out to `fc-match` to stay compatible with static musl
+// builds without linking libfontconfig.
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+fn resolve_with_fontconfig(
+    catalog: &Database,
+    bundled: &Database,
+    generic: Family<'static>,
+) -> Option<String> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    let keyword = match generic {
+        Family::Serif => "serif",
+        Family::SansSerif => "sans-serif",
+        Family::Cursive => "cursive",
+        Family::Fantasy => "fantasy",
+        Family::Monospace => "monospace",
+        Family::Name(_) => return None,
+    };
+
+    // Prefix with `:family=` so hyphens in `sans-serif` are not parsed as separators.
+    let output = Command::new("fc-match")
+        .args([
+            "-f",
+            "%{file}\n%{index}\n%{[]family{%{family}\n}}",
+            &format!(":family={keyword}"),
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+
+    let mut lines = output.stdout.split(|&b| b == b'\n');
+    let file = lines
+        .next()
+        .filter(|line| !line.is_empty())
+        .map(|line| Path::new(OsStr::from_bytes(line)));
+    // Fontconfig stores named variable-font instance indices in the upper 16 bits.
+    let index = lines
+        .next()
+        .and_then(|line| std::str::from_utf8(line).ok())
+        .and_then(|line| line.trim().parse::<u32>().ok())
+        .map(|index| index & 0xffff);
+
+    if let (Some(path), Some(index)) = (file, index) {
+        if let Some(family) = find_family_by_file(catalog, path, index) {
+            return Some(family.to_owned());
+        }
+    }
+
+    lines
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .map(str::trim)
+        .filter(|family| !family.is_empty())
+        .find_map(|family| find_family(catalog, family).or_else(|| find_family(bundled, family)))
+        .map(str::to_owned)
+}
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+fn find_family_by_file<'a>(
+    catalog: &'a Database,
+    path: &std::path::Path,
+    index: u32,
+) -> Option<&'a str> {
+    let source_path = |source: &'a fontdb::Source| match source {
+        fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => Some(path.as_path()),
+        fontdb::Source::Binary(_) => None,
+    };
+    let by_path = |target: &std::path::Path| {
+        catalog
+            .faces()
+            .find(|face| face.index == index && source_path(&face.source) == Some(target))
+            .and_then(|face| face.families.first())
+            .map(|(name, _)| name.as_str())
+    };
+    by_path(path).or_else(|| {
+        let canonical = std::fs::canonicalize(path).ok()?;
+        (canonical != path).then(|| by_path(&canonical)).flatten()
+    })
+}
+
+#[cfg(not(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+)))]
+fn resolve_with_fontconfig(
+    _catalog: &Database,
+    _bundled: &Database,
+    _generic: Family<'static>,
+) -> Option<String> {
+    None
 }
 
 #[cfg(test)]
