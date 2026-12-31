@@ -5,11 +5,10 @@ use image::Rgba;
 use silicon::directories::PROJECT_DIRS;
 use silicon::formatter::{ImageFormatter, ImageFormatterBuilder};
 use silicon::utils::{Background, ShadowAdder, ToRgba};
-use std::ffi::OsString;
-use std::fs::File;
+use std::ffi::{OsStr, OsString};
 use std::io::{stdin, Read};
 use std::num::ParseIntError;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use structopt::clap::AppSettings::{AllArgsOverrideSelf, ColoredHelp};
 use structopt::StructOpt;
 use syntect::highlighting::{Theme, ThemeSet};
@@ -143,7 +142,7 @@ pub struct Config {
     #[structopt(long, value_name = "LINES", parse(try_from_str = parse_line_range))]
     pub highlight_lines: Option<Lines>,
 
-    /// The language for syntax highlighting. You can use full name ("Rust") or file extension ("rs").
+    /// Language name ("Rust") or extension ("rs"). Use "plain" for no highlighting.
     #[structopt(short, value_name = "LANG", long)]
     pub language: Option<String>,
 
@@ -240,54 +239,71 @@ pub struct Config {
     pub build_cache: Option<Option<PathBuf>>,
 }
 
+fn resolve_syntax<'a>(
+    ps: &'a SyntaxSet,
+    language: Option<&str>,
+    path: Option<&Path>,
+    code: &str,
+) -> Result<(&'a SyntaxReference, bool), Error> {
+    let syntax = match language {
+        Some(language) => ps.find_syntax_by_token(language),
+        None => {
+            // Follow syntect's filename, extension, first-line order without reopening the file.
+            let by_extension = |name: &OsStr| ps.find_syntax_by_extension(name.to_str()?);
+            path.and_then(Path::file_name)
+                .and_then(by_extension)
+                .or_else(|| path.and_then(Path::extension).and_then(by_extension))
+                .or_else(|| ps.find_syntax_by_first_line(code.lines().next().unwrap_or_default()))
+        }
+    };
+    if let Some(syntax) = syntax {
+        return Ok((syntax, false));
+    }
+
+    if let Some(language) = language {
+        ensure!(
+            matches!(
+                language.to_ascii_lowercase().as_str(),
+                "txt" | "text" | "plaintext" | "plain" | "plain text"
+            ),
+            "Unsupported language: {}",
+            language
+        );
+    }
+    let plain_text = ps.find_syntax_by_name("Plain Text").with_context(|| {
+        format!(
+            "Plain Text syntax missing. Move {} aside before rebuilding the cache.",
+            PROJECT_DIRS.cache_dir().join("syntaxes.bin").display()
+        )
+    })?;
+    Ok((plain_text, language.is_none()))
+}
+
 impl Config {
     pub fn get_source_code<'a>(
         &self,
         ps: &'a SyntaxSet,
     ) -> Result<(&'a SyntaxReference, String), Error> {
-        let possible_language = self.language.as_ref().map(|language| {
-            ps.find_syntax_by_token(language)
-                .ok_or_else(|| format_err!("Unsupported language: {}", language))
-        });
-
-        if self.from_clipboard {
+        let (code, path) = if self.from_clipboard {
             let mut ctx =
                 Clipboard::new().map_err(|e| format_err!("failed to access clipboard: {}", e))?;
             let code = ctx
                 .get_text()
                 .map_err(|e| format_err!("failed to access clipboard: {}", e))?;
+            (code, None)
+        } else if let Some(path) = self.file.as_deref() {
+            (std::fs::read_to_string(path)?, Some(path))
+        } else {
+            let mut code = String::new();
+            stdin().read_to_string(&mut code)?;
+            (code, None)
+        };
 
-            let language = possible_language.unwrap_or_else(|| {
-                ps.find_syntax_by_first_line(&code)
-                    .ok_or_else(|| format_err!("Failed to detect the language"))
-            })?;
-
-            return Ok((language, code));
+        let (syntax, fell_back) = resolve_syntax(ps, self.language.as_deref(), path, &code)?;
+        if fell_back {
+            eprintln!("[warning] Failed to detect the language. Falling back to plain text.");
         }
-
-        if let Some(path) = &self.file {
-            let mut s = String::new();
-            let mut file = File::open(path)?;
-            file.read_to_string(&mut s)?;
-
-            let language = possible_language.unwrap_or_else(|| {
-                ps.find_syntax_for_file(path)?
-                    .ok_or_else(|| format_err!("Failed to detect the language"))
-            })?;
-
-            return Ok((language, s));
-        }
-
-        let mut stdin = stdin();
-        let mut s = String::new();
-        stdin.read_to_string(&mut s)?;
-
-        let language = possible_language.unwrap_or_else(|| {
-            ps.find_syntax_by_first_line(&s)
-                .ok_or_else(|| format_err!("Failed to detect the language"))
-        })?;
-
-        Ok((language, s))
+        Ok((syntax, code))
     }
 
     pub fn theme(&self, ts: &ThemeSet) -> Result<Theme, Error> {
@@ -348,8 +364,46 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_font_str, Config};
+    use super::{parse_font_str, resolve_syntax, Config};
+    use std::path::Path;
     use structopt::StructOpt;
+    use syntect::{dumps, parsing::SyntaxSet};
+
+    fn syntaxes() -> SyntaxSet {
+        dumps::from_binary(include_bytes!("../../../assets/syntaxes.bin"))
+    }
+
+    #[test]
+    fn explicit_plain_text_overrides_file_detection() {
+        let ps = syntaxes();
+        for language in ["TXT", "text", "PlainText", "plain", "Plain Text"] {
+            let (syntax, fell_back) =
+                resolve_syntax(&ps, Some(language), Some(Path::new("code.rs")), "").unwrap();
+            assert_eq!((syntax.name.as_str(), fell_back), ("Plain Text", false));
+        }
+    }
+
+    #[test]
+    fn unknown_explicit_language_is_an_error() {
+        let error = resolve_syntax(&syntaxes(), Some("rsut"), None, "").unwrap_err();
+        assert_eq!(error.to_string(), "Unsupported language: rsut");
+    }
+
+    #[test]
+    fn detect_language_or_fall_back_to_plain_text() {
+        let ps = syntaxes();
+        for (file, code, expected) in [
+            (Some("code.rs"), "", ("Rust", false)),
+            (Some("note.txt"), "#!/bin/bash", ("Plain Text", false)),
+            (Some("LICENSE"), "MIT License", ("Plain Text", true)),
+            (None, "#!/usr/bin/env python3\nprint(1)", ("Python", false)),
+            (None, "plain", ("Plain Text", true)),
+            (None, "plain\n#!/bin/bash\n", ("Plain Text", true)),
+        ] {
+            let (syntax, fell_back) = resolve_syntax(&ps, None, file.map(Path::new), code).unwrap();
+            assert_eq!((syntax.name.as_str(), fell_back), expected, "{:?}", code);
+        }
+    }
 
     #[test]
     fn later_options_override_config_values() {
