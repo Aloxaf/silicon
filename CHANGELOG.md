@@ -11,6 +11,7 @@ links and use that version's entries for the GitHub release notes. -->
 - CSS generic font families (`monospace`, `serif`, `sans-serif`, `cursive`,
   `fantasy`) now resolve properly instead of failing to load, honoring
   Fontconfig rules via `fc-match` on Unix systems with a pure-Rust fallback.
+  ([#297](https://github.com/Aloxaf/silicon/pull/297))
 
 ## [0.6.0](https://github.com/Aloxaf/silicon/releases/tag/v0.6.0) - 2026-12-31
 
