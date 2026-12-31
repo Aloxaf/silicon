@@ -111,19 +111,26 @@ fn run() -> Result<(), Error> {
     args.extend(args_cli);
     let config: Config = Config::from_iter(args);
 
+    if let Some(output_dir) = config.build_cache {
+        let config_dir = PROJECT_DIRS.config_dir();
+        let cwd = env::current_dir()?;
+        let mut ha = HighlightingAssets::from_bundled();
+        ha.add_from_folder(config_dir)?;
+        let same_dir = match (cwd.canonicalize(), config_dir.canonicalize()) {
+            (Ok(cwd), Ok(config_dir)) => cwd == config_dir,
+            _ => cwd == config_dir,
+        };
+        if !same_dir {
+            ha.add_from_folder(cwd)?;
+        }
+        let output_dir = output_dir.as_deref().unwrap_or(PROJECT_DIRS.cache_dir());
+        std::fs::create_dir_all(output_dir)?;
+        return ha.dump_to_file(output_dir);
+    }
+
     let ha = HighlightingAssets::new();
     let (ps, ts) = (ha.syntax_set, ha.theme_set);
-
-    if let Some(path) = config.build_cache {
-        let mut ha = HighlightingAssets::new();
-        ha.add_from_folder(env::current_dir()?)?;
-        if let Some(path) = path {
-            ha.dump_to_file(path)?;
-        } else {
-            ha.dump_to_file(PROJECT_DIRS.cache_dir())?;
-        }
-        return Ok(());
-    } else if config.list_themes {
+    if config.list_themes {
         return print_lines(ts.themes.keys());
     } else if config.list_fonts {
         return print_lines(silicon::font::FontCollection::families());

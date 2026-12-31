@@ -118,10 +118,20 @@ see `silicon --help` for detail
 
 ## Adding new syntaxes / themes
 
-Silicon reads syntax-definition and theme cache from user's cache directory. 
+Put `.sublime-syntax` files in `syntaxes/` and `.tmTheme` files in `themes/`
+next to Silicon's default config file. Run `silicon --config-file` to find it
+with `SILICON_CONFIG_PATH` unset. Either subdirectory can be omitted.
 
-The steps to add new syntaxes / themes is as same as bat: [sharkdp/bat#adding-new-syntaxes--language-definitions](https://github.com/sharkdp/bat#adding-new-syntaxes--language-definitions).
-Just replace `bat cache --build` to `silicon --build-cache`.
+Run `silicon --build-cache` from any directory. Each rebuild starts with the
+built-in syntaxes and themes, then loads Silicon's config directory, followed
+by `syntaxes/` and `themes/` in the current working directory. Local files take
+precedence for matching syntax extensions and theme names. To remove a custom
+syntax or theme, delete its file and rebuild.
+
+By default, Silicon writes `syntaxes.bin` and `themes.bin` to its cache
+directory. Set `SILICON_CACHE_PATH` to change where Silicon reads and writes
+the cache. `silicon --build-cache <OUTPUT_DIR>` changes only the destination
+for that build.
 
 ## Configuration file
 

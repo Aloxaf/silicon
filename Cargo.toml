@@ -69,3 +69,6 @@ version = "3.7.0"
 default-features = false
 features = ["image-data"]
 optional = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
