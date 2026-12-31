@@ -10,14 +10,19 @@ license = "MIT"
 edition = "2018"
 resolver = "2"
 
+[[bin]]
+name = "silicon"
+required-features = ["bin"]
+
 [features]
-# bin fearure is required for silicon as a application
-# disable it when using as a library
 default = ["bin", "harfbuzz"]
-bin = ["structopt", "env_logger", "anyhow", "shell-words", "arboard"]
+bin = ["structopt", "env_logger", "shell-words", "arboard"]
+# Keep existing library users that explicitly enabled this feature working.
+anyhow = []
 harfbuzz = ["harfbuzz-sys", "font-kit/loader-freetype-default", "font-kit/source-fontconfig-default"]
 
 [dependencies]
+anyhow = "1.0.105"
 dirs = "7.0.0"
 imageproc = { version = "0.27.0", default-features = false }
 colorgrad = { version = "0.7", default-features = false, features = ["named-colors"] }
@@ -40,10 +45,6 @@ features = ["jpeg", "png", "rayon"]
 version = "5.3.0"
 default-features = false
 features = ["parsing", "dump-load", "regex-onig", "plist-load", "yaml-load"]
-
-[dependencies.anyhow]
-version = "1.0.105"
-optional = true
 
 [dependencies.structopt]
 version = "0.3.26"
