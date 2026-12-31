@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use crate::directories::PROJECT_DIRS;
-use anyhow::Result;
+use crate::directories;
+use anyhow::{anyhow, bail, Result};
 use syntect::dumps;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
@@ -34,10 +34,23 @@ impl HighlightingAssets {
     }
 
     pub fn from_dump_file() -> Result<Self> {
-        let cache_dir = PROJECT_DIRS.cache_dir();
+        let cache_dir = directories::cache_dir()
+            .ok_or_else(|| anyhow!("Could not determine cache directory"))?;
+        Self::from_dump_dir(&cache_dir)
+    }
+
+    fn from_dump_dir(cache_dir: &Path) -> Result<Self> {
+        let syntax_set: SyntaxSet = dumps::from_dump_file(cache_dir.join("syntaxes.bin"))?;
+        if syntax_set.find_syntax_by_name("Plain Text").is_none() {
+            bail!(
+                "Cached syntaxes in {} are outdated (missing Plain Text). Run `silicon --build-cache` to rebuild the cache",
+                cache_dir.display()
+            );
+        }
+        let theme_set: ThemeSet = dumps::from_dump_file(cache_dir.join("themes.bin"))?;
         Ok(Self {
-            syntax_set: dumps::from_dump_file(cache_dir.join("syntaxes.bin"))?,
-            theme_set: dumps::from_dump_file(cache_dir.join("themes.bin"))?,
+            syntax_set,
+            theme_set,
         })
     }
 
@@ -105,5 +118,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn from_dump_dir_rejects_outdated_cache_without_plain_text() {
+        let old_dir = tempfile::tempdir().unwrap();
+        let old_assets = HighlightingAssets {
+            syntax_set: SyntaxSet::new(),
+            theme_set: ThemeSet::new(),
+        };
+        old_assets.dump_to_file(old_dir.path()).unwrap();
+
+        let err = HighlightingAssets::from_dump_dir(old_dir.path())
+            .err()
+            .expect("outdated cache should be rejected");
+        assert!(err.to_string().contains("Plain Text"), "{}", err);
+        assert!(err.to_string().contains("--build-cache"), "{}", err);
+
+        let valid_dir = tempfile::tempdir().unwrap();
+        HighlightingAssets::from_bundled()
+            .dump_to_file(valid_dir.path())
+            .unwrap();
+        let loaded = HighlightingAssets::from_dump_dir(valid_dir.path()).unwrap();
+        assert!(loaded
+            .syntax_set
+            .find_syntax_by_name("Plain Text")
+            .is_some());
     }
 }
