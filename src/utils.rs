@@ -226,18 +226,10 @@ impl ShadowAdder {
         let width = image.width() + self.pad_horiz * 2;
         let height = image.height() + self.pad_vert * 2;
 
-        // create the shadow
-        let mut shadow = RgbaImage::from_pixel(
-            width,
-            height,
-            Rgba([
-                self.shadow_color[0],
-                self.shadow_color[1],
-                self.shadow_color[2],
-                0,
-            ]),
-        );
         if self.blur_radius > 0.0 {
+            let mut transparent = self.shadow_color;
+            transparent[3] = 0;
+            let mut shadow = RgbaImage::from_pixel(width, height, transparent);
             let rect = Rect::at(
                 self.pad_horiz as i32 + self.offset_x,
                 self.pad_vert as i32 + self.offset_y,
@@ -245,19 +237,17 @@ impl ShadowAdder {
             .of_size(image.width(), image.height());
 
             draw_filled_rect_mut(&mut shadow, rect, self.shadow_color);
-
             shadow = crate::blur::gaussian_blur(shadow, self.blur_radius);
+            copy_alpha(image, &mut shadow, self.pad_horiz, self.pad_vert);
+
+            let mut background = self.background.to_image(width, height);
+            copy_alpha(&shadow, &mut background, 0, 0);
+            background
+        } else {
+            let mut background = self.background.to_image(width, height);
+            copy_alpha(image, &mut background, self.pad_horiz, self.pad_vert);
+            background
         }
-        // it's to slow!
-        // shadow = blur(&shadow, self.blur_radius);
-
-        // copy the original image to the top of it
-        copy_alpha(image, &mut shadow, self.pad_horiz, self.pad_vert);
-
-        let mut background = self.background.to_image(width, height);
-        copy_alpha(&shadow, &mut background, 0, 0);
-
-        background
     }
 }
 
