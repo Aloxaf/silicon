@@ -142,12 +142,17 @@ fn run() -> Result<(), Error> {
 
     let theme = config.theme(&ts)?;
 
-    let highlight = snippet::highlight(
+    let mut highlight = snippet::highlight(
         &code,
         HighlightLines::new(syntax, &theme),
         &ps,
         config.select_lines.as_ref(),
     )?;
+    let tab;
+    if config.trim_indent {
+        tab = " ".repeat(config.tab_width.into());
+        snippet::trim_indent(&mut highlight, &tab);
+    }
 
     let mut formatter = config.get_formatter()?;
 

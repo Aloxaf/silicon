@@ -265,6 +265,10 @@ pub struct Config {
     /// Copy the output image to clipboard.
     #[structopt(short = "c", long)]
     pub to_clipboard: bool,
+
+    /// Remove common indentation from the displayed lines
+    #[structopt(long)]
+    pub trim_indent: bool,
     // Draw a custom text on the bottom right corner
     // #[structopt(long)]
     // watermark: Option<String>,

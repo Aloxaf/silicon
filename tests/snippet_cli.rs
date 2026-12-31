@@ -26,6 +26,36 @@ fn render(code: &str, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 #[test]
+fn selected_snippet_matches_manually_prepared_input() {
+    let code = "skip\n  first\n\tsecond\n  third\nskip\n";
+    let snippet = "first\n second\nthird\n";
+    let mut args = vec![
+        "--select-lines",
+        "2-4",
+        "--trim-indent",
+        "--tab-width",
+        "3",
+        "--highlight-lines",
+        "1;3;5",
+    ];
+    let selected = render(code, &args).unwrap();
+    let expected = render(snippet, &["--line-offset", "2", "--highlight-lines", "2"]).unwrap();
+    assert!(
+        selected == expected,
+        "selected snippet differs from reference"
+    );
+
+    args.extend(["--line-offset", "1"]);
+    let renumbered = render(code, &args).unwrap();
+    let expected = render(snippet, &["--highlight-lines", "2"]).unwrap();
+    assert!(
+        renumbered == expected,
+        "renumbered snippet differs from reference"
+    );
+    assert!(renumbered != selected);
+}
+
+#[test]
 fn selection_clamps_at_eof_and_rejects_missing_lines() {
     let code = "first\nsecond\n";
     assert!(render(code, &["--select-lines", "-13"]).unwrap() == render(code, &[]).unwrap());
@@ -35,7 +65,7 @@ fn selection_clamps_at_eof_and_rejects_missing_lines() {
         (code, "3-"),
         (code, "2-1"),
         (code, "0"),
-        (code, "--no-line-number"),
+        (code, "--trim-indent"),
     ] {
         let error = render(input, &["--select-lines", spec]).unwrap_err();
         assert!(error.contains("--select-lines"), "{}", error);
