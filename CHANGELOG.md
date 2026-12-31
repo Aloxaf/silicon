@@ -6,6 +6,23 @@
 At release time, move the entries under a dated version, update the comparison
 links and use that version's entries for the GitHub release notes. -->
 
+### Fixed
+
+- `--highlight-lines` now darkens the highlight on light themes such as `GitHub`
+  instead of saturating to white.
+- Outdated syntax/theme caches missing `Plain Text` now warn and fall back to
+  the built-in assets instead of failing on plain-text rendering or hiding new
+  built-in themes.
+- Saving to an unsupported image format no longer truncates an existing output
+  file, and write errors are no longer silently ignored when saving images.
+- Empty color values (such as `--background ""`) now return an error instead of
+  panicking.
+- Malformed config files now print a warning to stderr instead of being
+  silently ignored.
+- Read-only or unavailable `HOME` environments no longer panic on read-only
+  commands or rendering; cache directories are only created when running
+  `--build-cache`.
+
 ## [0.6.0](https://github.com/Aloxaf/silicon/releases/tag/v0.6.0) - 2026-12-31
 
 You can now render part of a file and keep the original line numbers. Try this
