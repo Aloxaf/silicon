@@ -1,115 +1,94 @@
+name: Release
+
 on:
   push:
     tags:
-    - 'v*'
+      - 'v*'
 
-name: Release
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  create_release:
-    runs-on: ubuntu-latest
-    outputs: 
-      upload_url: ${{ steps.create_release.outputs.upload_url }} 
+  build:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            binary: silicon
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            binary: silicon
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            binary: silicon
+          - target: x86_64-apple-darwin
+            os: macos-26-intel
+            binary: silicon
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            binary: silicon.exe
+            cargo_args: --no-default-features --features=bin
+    runs-on: ${{ matrix.os }}
     steps:
-      - id: create_release
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ github.ref }}
-          release_name: ${{ github.ref }}
-          draft: false
-          prerelease: false
+      - name: Checkout
+        uses: actions/checkout@v7
 
-  release-linux:
-    name: x86_64-unknown-linux-gnu
-    needs: create_release
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
           sudo apt-get update
-          sudo apt-get install libharfbuzz-dev libfontconfig1-dev
-      - uses: actions/checkout@v2
-        with:
-          fetch-depth: 1
-      - uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
-          override: true
-      - uses: actions-rs/cargo@v1
-        with:
-          command: build
-          args: --release
-      - id: get_name
-        run: |
-          echo ::set-output name=NAME::silicon-${GITHUB_REF/refs\/tags\//}-x86_64-unknown-linux-gnu.tar.gz
-      - run: |
-          tar czf ${{ steps.get_name.outputs.NAME }} -C ./target/release silicon
-      - uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ needs.create_release.outputs.upload_url }}
-          asset_path: ./${{ steps.get_name.outputs.NAME }}
-          asset_name: ${{ steps.get_name.outputs.NAME }}
-          asset_content_type: application/zip
+          sudo apt-get install -y --no-install-recommends libharfbuzz-dev libfontconfig1-dev
 
-  release-macos:
-    name: x86_64-apple-darwin
-    needs: create_release
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
-          override: true
-      - uses: actions-rs/cargo@v1
-        with:
-          command: build
-          args: --release
-      - id: get_name
-        run: |
-          echo ::set-output name=NAME::silicon-${GITHUB_REF/refs\/tags\//}-x86_64-apple-darwin.tar.gz
-      - run: |
-          tar czf ${{ steps.get_name.outputs.NAME }} -C ./target/release silicon
-      - uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ needs.create_release.outputs.upload_url }}
-          asset_path: ./${{ steps.get_name.outputs.NAME }}
-          asset_name: ${{ steps.get_name.outputs.NAME }}
-          asset_content_type: application/zip
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }} ${{ matrix.cargo_args }}
 
-  release-windows:
-    name: x86_64-pc-windows-msvc
-    needs: create_release
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
-          override: true
-      - uses: actions-rs/cargo@v1
-        with:
-          command: build
-          args: --release --no-default-features --features=bin
-      - id: get_name
-        shell: bash
-        run: |
-          echo ::set-output name=NAME::silicon-${GITHUB_REF/refs\/tags\//}-x86_64-pc-windows-msvc.tar.gz
-          echo ::set-output name=VERSION::${GITHUB_REF/refs\/tags\//}
-      - shell: bash
-        run: |
-          shopt -s extglob
-          tar czf ${{ steps.get_name.outputs.NAME }} -C ./target/release silicon.exe
-      - uses: actions/upload-release-asset@v1
+      - name: Package archive
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARCHIVE: silicon-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: tar czf "$ARCHIVE" -C "target/$TARGET/release" "$BINARY"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
         with:
-          upload_url: ${{ needs.create_release.outputs.upload_url }}
-          asset_path: ./${{ steps.get_name.outputs.NAME }}
-          asset_name: ${{ steps.get_name.outputs.NAME }}
-          asset_content_type: application/zip
+          name: release-${{ matrix.target }}
+          path: silicon-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
