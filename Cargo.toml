@@ -25,7 +25,8 @@ log = "0.4.35"
 lazy_static = "1.5.1"
 shell-words = { version = "1.1.1", optional = true }
 rayon = "1.12.0"
-font-kit = "0.14.3"
+# Pin to 0.13.1: font-kit >= 0.13.2 omits freetype-sys from loader-freetype on macOS
+font-kit = "=0.13.1"
 harfbuzz-sys = { version = "0.6.1", optional = true }
 pathfinder_simd = "0.5.7"
 

@@ -28,7 +28,7 @@ jobs:
     steps:
       - run: |
           sudo apt-get update
-          sudo apt-get install libharfbuzz-dev
+          sudo apt-get install libharfbuzz-dev libfontconfig1-dev
       - uses: actions/checkout@v2
         with:
           fetch-depth: 1
