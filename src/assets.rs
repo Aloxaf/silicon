@@ -22,10 +22,15 @@ impl Default for HighlightingAssets {
 
 impl HighlightingAssets {
     pub fn new() -> Self {
-        Self::from_dump_file().unwrap_or_else(|_| Self {
+        Self::from_dump_file().unwrap_or_else(|_| Self::from_bundled())
+    }
+
+    /// Load only the built-in syntaxes and themes, ignoring the user's cache.
+    pub fn from_bundled() -> Self {
+        Self {
             syntax_set: dumps::from_binary(DEFAULT_SYNTAXSET),
             theme_set: dumps::from_binary(DEFAULT_THEMESET),
-        })
+        }
     }
 
     pub fn from_dump_file() -> Result<Self> {
@@ -42,9 +47,9 @@ impl HighlightingAssets {
         if theme_dir.is_dir() {
             self.theme_set.add_from_folder(theme_dir)?;
         }
-        let mut builder = self.syntax_set.clone().into_builder();
         let syntaxes_dir = path.join("syntaxes");
         if syntaxes_dir.is_dir() {
+            let mut builder = self.syntax_set.clone().into_builder();
             builder.add_from_folder(syntaxes_dir, true)?;
             self.syntax_set = builder.build();
         }
