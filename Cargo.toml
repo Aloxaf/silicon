@@ -25,7 +25,7 @@ colrv1 = ["cosmic-text/peniko", "dep:vello_cpu"]
 anyhow = "1.0.105"
 dirs = "7.0.0"
 imageproc = { version = "0.27.0", default-features = false }
-colorgrad = { version = "0.7", default-features = false, features = ["named-colors"] }
+colorgrad = { version = "0.9", default-features = false, features = ["named-colors"] }
 cosmic-text = "0.19"
 swash = "0.2"
 sys-locale = "0.3"
