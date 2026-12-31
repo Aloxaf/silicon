@@ -51,6 +51,12 @@ fn parse_str_gradient(s: &str) -> Result<CatmullRomGradient, Error> {
         .map_err(|_| format_err!("Invalid CSS gradient: `{}`", s))
 }
 
+fn parse_gradient_angle(s: &str) -> Result<f32, Error> {
+    let angle = s.parse::<f32>()?;
+    ensure!(angle.is_finite(), "Gradient angle must be finite");
+    Ok(angle)
+}
+
 fn parse_font_str(s: &str) -> Result<FontList, Error> {
     s.split(';')
         .map(|font| {
@@ -118,8 +124,13 @@ pub struct Config {
     )]
     pub gradient: Option<CatmullRomGradient>,
 
-    /// Gradient angle (in degrees)
-    #[structopt(long, value_name = "ANGLE", default_value = "45")]
+    /// Gradient angle in degrees clockwise (0° left to right, 90° top to bottom)
+    #[structopt(
+        long,
+        value_name = "ANGLE",
+        default_value = "45",
+        parse(try_from_str = parse_gradient_angle)
+    )]
     pub gradient_angle: f32,
 
     /// Show the path of silicon config file
