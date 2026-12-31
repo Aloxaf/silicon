@@ -9,7 +9,6 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use structopt::StructOpt;
 use syntect::easy::HighlightLines;
-use syntect::util::LinesWithEndings;
 
 #[cfg(target_os = "linux")]
 use {
@@ -19,6 +18,7 @@ use {
 };
 
 mod config;
+mod snippet;
 use crate::config::{config_file, get_args_from_config_file, Config};
 use silicon::assets::HighlightingAssets;
 use silicon::directories::PROJECT_DIRS;
@@ -142,10 +142,12 @@ fn run() -> Result<(), Error> {
 
     let theme = config.theme(&ts)?;
 
-    let mut h = HighlightLines::new(syntax, &theme);
-    let highlight = LinesWithEndings::from(&code)
-        .map(|line| h.highlight_line(line, &ps))
-        .collect::<Result<Vec<_>, _>>()?;
+    let highlight = snippet::highlight(
+        &code,
+        HighlightLines::new(syntax, &theme),
+        &ps,
+        config.select_lines.as_ref(),
+    )?;
 
     let mut formatter = config.get_formatter()?;
 
