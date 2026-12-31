@@ -8,6 +8,7 @@ use silicon::utils::{Background, ShadowAdder, ToRgba};
 use std::ffi::{OsStr, OsString};
 use std::io::{stdin, Read};
 use std::num::ParseIntError;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use structopt::clap::AppSettings::{AllArgsOverrideSelf, ColoredHelp};
 use structopt::StructOpt;
@@ -92,6 +93,26 @@ fn parse_line_range(s: &str) -> Result<Vec<u32>, ParseIntError> {
     Ok(result)
 }
 
+fn parse_selection(s: &str) -> Result<RangeInclusive<u32>, Error> {
+    let number = |part: &str| {
+        part.parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0 && part.bytes().all(|b| b.is_ascii_digit()))
+            .context("Expected a positive line number or a range like 1-3, 1- or -3")
+    };
+    let (start, end) = match s.split_once('-') {
+        None => {
+            let n = number(s)?;
+            (n, n)
+        }
+        Some(("", end)) => (1, number(end)?),
+        Some((start, "")) => (number(start)?, u32::MAX),
+        Some((start, end)) => (number(start)?, number(end)?),
+    };
+    ensure!(start <= end, "Start line {start} exceeds end line {end}");
+    Ok(start..=end)
+}
+
 // https://github.com/TeXitoi/structopt/blob/master/CHANGELOG.md#support-optional-vectors-of-arguments-for-distinguishing-between--o-1-2--o-and-no-option-provided-at-all-by-sphynx-180
 type FontList = Vec<(String, f32)>;
 type Lines = Vec<u32>;
@@ -149,7 +170,7 @@ pub struct Config {
     #[structopt(long, short, value_name = "FONT", parse(try_from_str = parse_font_str))]
     pub font: Option<FontList>,
 
-    /// Lines to highlight. eg. '1-3;4'
+    /// Source lines to highlight, e.g. '1-3;4'. Unaffected by --line-offset.
     #[structopt(long, value_name = "LINES", parse(try_from_str = parse_line_range))]
     pub highlight_lines: Option<Lines>,
 
@@ -165,9 +186,9 @@ pub struct Config {
     #[structopt(long, value_name = "PAD", default_value = "25")]
     pub code_pad_right: u32,
 
-    /// Line number offset
-    #[structopt(long, value_name = "OFFSET", default_value = "1")]
-    pub line_offset: u32,
+    /// First displayed line number (defaults to the first selected line or 1)
+    #[structopt(long, value_name = "OFFSET")]
+    pub line_offset: Option<u32>,
 
     /// List all themes.
     #[structopt(long)]
@@ -210,6 +231,15 @@ pub struct Config {
     #[structopt(long, value_name = "PAD", default_value = "100")]
     pub pad_vert: u32,
 
+    /// Select source lines (1-based, inclusive) with N, START-END, START- or -END
+    #[structopt(
+        long,
+        value_name = "RANGE",
+        allow_hyphen_values = true,
+        parse(try_from_str = parse_selection)
+    )]
+    pub select_lines: Option<RangeInclusive<u32>>,
+
     /// Color of shadow
     #[structopt(
         long,
@@ -246,6 +276,10 @@ pub struct Config {
     /// Copy the output image to clipboard.
     #[structopt(short = "c", long)]
     pub to_clipboard: bool,
+
+    /// Remove common indentation from the displayed lines
+    #[structopt(long)]
+    pub trim_indent: bool,
     // Draw a custom text on the bottom right corner
     // #[structopt(long)]
     // watermark: Option<String>,
@@ -330,7 +364,21 @@ impl Config {
         }
     }
 
+    fn line_numbers(&self) -> (u32, Lines) {
+        let mut highlights = self.highlight_lines.clone().unwrap_or_default();
+        let mut start = 1;
+        if let Some(selection) = &self.select_lines {
+            start = *selection.start();
+            highlights.retain(|n| selection.contains(n));
+            for n in &mut highlights {
+                *n -= start - 1;
+            }
+        }
+        (self.line_offset.unwrap_or(start), highlights)
+    }
+
     pub fn get_formatter(&self) -> Result<ImageFormatter, Error> {
+        let (offset, highlights) = self.line_numbers();
         let formatter = ImageFormatterBuilder::new()
             .line_pad(self.line_pad)
             .window_controls(!self.no_window_controls)
@@ -341,8 +389,8 @@ impl Config {
             .shadow_adder(self.get_shadow_adder()?)
             .tab_width(self.tab_width)
             .wrap_width(self.wrap_width)
-            .highlight_lines(self.highlight_lines.clone().unwrap_or_default())
-            .line_offset(self.line_offset)
+            .highlight_lines(highlights)
+            .line_offset(offset)
             .code_pad_right(self.code_pad_right);
 
         Ok(formatter.build()?)
@@ -380,13 +428,46 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_font_str, resolve_syntax, Config};
+    use super::{parse_font_str, parse_selection, resolve_syntax, Config};
     use std::path::Path;
     use structopt::StructOpt;
     use syntect::{dumps, parsing::SyntaxSet};
 
     fn syntaxes() -> SyntaxSet {
         dumps::from_binary(include_bytes!("../../../assets/syntaxes.bin"))
+    }
+
+    #[test]
+    fn parse_line_selections() {
+        for (spec, expected) in [
+            ("7", 7..=7),
+            ("11-13", 11..=13),
+            ("11-", 11..=u32::MAX),
+            ("-13", 1..=13),
+        ] {
+            assert_eq!(parse_selection(spec).unwrap(), expected);
+        }
+        for spec in [
+            "", "-", "0", "0-1", "1-0", "13-11", "1-2-3", "1;3", "a", "+1",
+        ] {
+            assert!(parse_selection(spec).is_err(), "accepted {:?}", spec);
+        }
+    }
+
+    #[test]
+    fn highlights_use_source_lines_even_when_renumbered() {
+        let args = ["silicon", "-c", "--highlight-lines", "1;10-14"];
+        let config = Config::from_iter_safe(args).unwrap();
+        assert_eq!(config.line_numbers(), (1, vec![1, 10, 11, 12, 13, 14]));
+
+        let mut args = args.to_vec();
+        args.extend(["--select-lines", "11-13"]);
+        let config = Config::from_iter_safe(&args).unwrap();
+        assert_eq!(config.line_numbers(), (11, vec![1, 2, 3]));
+
+        args.extend(["--line-offset", "1"]);
+        let config = Config::from_iter_safe(&args).unwrap();
+        assert_eq!(config.line_numbers(), (1, vec![1, 2, 3]));
     }
 
     #[test]

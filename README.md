@@ -98,6 +98,16 @@ Wrap long lines at 80 columns (use `--wrap-width 0` to override wrapping in your
 silicon main.rs -o main.png --wrap-width 80
 ```
 
+Render lines 11 through 13, highlight line 12 and remove common indentation
+
+```bash
+silicon main.rs -o snippet.png --select-lines 11-13 --highlight-lines 12 --trim-indent
+```
+
+Use `--select-lines 11` for a single line, `--select-lines 11-` to read to the end,
+or `--select-lines -13` to read from the start. Add `--line-offset 1` to restart
+numbering at 1. Highlights always refer to the original source lines.
+
 Custom the image
 
 ```bash
