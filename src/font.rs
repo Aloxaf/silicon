@@ -202,7 +202,9 @@ impl FontCollection {
     pub fn families() -> BTreeSet<String> {
         SYSTEM_FONTS
             .faces()
-            .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+            .flat_map(|face| &face.families)
+            .filter(|(name, _)| !name.contains('\0'))
+            .map(|(name, _)| name.clone())
             .chain(["Hack".to_owned()])
             .collect()
     }
