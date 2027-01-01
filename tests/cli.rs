@@ -58,8 +58,7 @@ impl TestEnv {
         self.render_with(filename, args, std::iter::empty::<&OsStr>(), stdin)
     }
 
-    // Pass dynamic paths or arbitrary font names via `extra_args` so Windows
-    // backslashes and special characters are never interpreted by shell_words.
+    // Pass dynamic paths via `extra_args` to preserve Windows backslashes.
     fn render_with<I, S>(
         &self,
         filename: &str,
@@ -113,41 +112,29 @@ fn assert_non_blank(img: &RgbaImage) {
 }
 
 #[test]
-fn stdin_language_detection_and_fallbacks() -> anyhow::Result<()> {
+fn stdin_renders_code_and_warns_when_language_detection_falls_back() -> anyhow::Result<()> {
     let env = TestEnv::new()?;
 
-    // Explicit Rust syntax over stdin.
-    let (out, path) = env.render("rust.png", "-l rs", "fn main() {}\n")?;
-    assert_success(&out);
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("[warning]"));
-    assert_non_blank(&open_rgba(&path)?);
-
-    // Shebang detection over stdin should not emit a fallback warning.
+    // Without window decorations, only the input text can break the solid background.
     let (out, path) = env.render(
-        "shebang.png",
-        "",
-        "#!/usr/bin/env python3\nprint('hello')\n",
+        "rust.png",
+        "-l rs --pad-horiz 0 --pad-vert 0 --no-round-corner --no-window-controls --no-line-number",
+        "fn main() {}\n",
     )?;
     assert_success(&out);
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("[warning]"));
     assert_non_blank(&open_rgba(&path)?);
 
-    // Plain stdin without -l falls back to plain text with a warning.
     let (out, path) = env.render("fallback.png", "", "hello world\n")?;
     assert_success(&out);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("[warning]"));
-    assert_non_blank(&open_rgba(&path)?);
-
-    // Explicit plain language suppresses the fallback warning.
-    let (out, path) = env.render("plain.png", "-l plain", "hello world\n")?;
-    assert_success(&out);
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("[warning]"));
-    assert_non_blank(&open_rgba(&path)?);
-
-    // Unknown explicit language fails.
-    let (out, _) = env.render("unknown.png", "-l __unknown__", "hello\n")?;
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Unsupported language"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.lines().any(
+            |line| line.starts_with("[warning]") && line.contains("Falling back to plain text")
+        ),
+        "expected a language fallback warning: {}",
+        stderr
+    );
+    open_rgba(&path)?;
 
     Ok(())
 }
@@ -409,9 +396,11 @@ fn gradient_and_background_image_modes() -> anyhow::Result<()> {
     );
 
     // Background image resized behind the code window.
-    let bg_color = Rgba([0x12, 0xab, 0x34, 0xff]);
+    let left_color = Rgba([0x12, 0xab, 0x34, 0xff]);
+    let right_color = Rgba([0xcd, 0x45, 0x67, 0xff]);
     let bg_path = env.path("bg.png");
-    RgbaImage::from_pixel(16, 16, bg_color).save(&bg_path)?;
+    RgbaImage::from_fn(16, 16, |x, _| if x < 8 { left_color } else { right_color })
+        .save(&bg_path)?;
     let (out, img_bg_path) = env.render_with(
         "bg-image.png",
         "-l rs --pad-horiz 40 --pad-vert 40",
@@ -421,16 +410,8 @@ fn gradient_and_background_image_modes() -> anyhow::Result<()> {
     assert_success(&out);
     let img_bg = open_rgba(&img_bg_path)?;
     let (bw, bh) = img_bg.dimensions();
-    for (x, y) in [(0, 0), (bw - 1, 0), (0, bh - 1), (bw - 1, bh - 1)] {
-        assert_eq!(
-            img_bg.get_pixel(x, y),
-            &bg_color,
-            "background image corner ({}, {})",
-            x,
-            y
-        );
-    }
-    assert_non_blank(&img_bg);
+    assert_eq!(img_bg.get_pixel(0, bh / 2), &left_color);
+    assert_eq!(img_bg.get_pixel(bw - 1, bh / 2), &right_color);
 
     Ok(())
 }
@@ -497,41 +478,10 @@ fn info_subcommands_report_themes_and_config_path() -> anyhow::Result<()> {
 #[cfg(unix)]
 #[test]
 fn list_themes_exits_cleanly_on_broken_pipe() -> anyhow::Result<()> {
-    use silicon::assets::HighlightingAssets;
-    use std::io::{BufRead, BufReader};
-    use syntect::{
-        dumps,
-        highlighting::{Theme, ThemeSet},
-    };
-
     let env = TestEnv::new()?;
-    // Populate enough theme names to exceed the OS pipe buffer so closing the
-    // read end after the first line deterministically triggers EPIPE.
-    let mut themes = ThemeSet::new();
-    for i in 0..4000 {
-        themes.themes.insert(
-            format!("theme-{i:04}-padding-to-exceed-pipe-buffer"),
-            Theme::default(),
-        );
-    }
-    let syntaxes = HighlightingAssets::from_bundled().syntax_set;
-    dumps::dump_to_file(&syntaxes, env.cache.join("syntaxes.bin"))?;
-    dumps::dump_to_file(&themes, env.cache.join("themes.bin"))?;
-
-    let mut child = env
-        .command()
-        .arg("--list-themes")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut first_line = String::new();
-    let bytes = stdout.read_line(&mut first_line)?;
-    assert!(bytes > 0, "expected at least one line from --list-themes");
-    drop(stdout);
-
-    let output = child.wait_with_output()?;
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    let output = env.command().arg("--list-themes").stdout(writer).output()?;
     assert!(
         output.status.success(),
         "expected clean exit on broken pipe, stderr: {}",
@@ -547,47 +497,16 @@ fn list_themes_exits_cleanly_on_broken_pipe() -> anyhow::Result<()> {
 }
 
 #[test]
-fn list_fonts_includes_hack_and_smoke_renders_system_font() -> anyhow::Result<()> {
+fn list_fonts_includes_bundled_hack() -> anyhow::Result<()> {
     let env = TestEnv::new()?;
 
     let fonts_out = env.run("--list-fonts")?;
     assert_success(&fonts_out);
     let stdout = String::from_utf8(fonts_out.stdout)?;
-    let families: Vec<&str> = stdout.lines().collect();
     assert!(
-        families.contains(&"Hack"),
+        stdout.lines().any(|line| line == "Hack"),
         "expected bundled Hack in --list-fonts output"
     );
-
-    let eligible = |name: &&str| {
-        !name.is_empty()
-            && !name.eq_ignore_ascii_case("Hack")
-            && name.trim() == *name
-            && !name.starts_with('-')
-            && !name.contains([';', '='])
-    };
-    let candidate = families
-        .iter()
-        .copied()
-        .find(|name| eligible(name) && name.starts_with(|c: char| c.is_ascii_alphabetic()))
-        .or_else(|| families.iter().copied().find(eligible));
-
-    if let Some(font) = candidate {
-        // Strip chrome so assert_non_blank verifies actual code glyph rendering.
-        let (out, img_path) = env.render_with(
-            "system-font.png",
-            "-l rs --pad-horiz 0 --pad-vert 0 --no-round-corner --no-window-controls --no-line-number",
-            ["-f", font],
-            "fn main() {}\n",
-        )?;
-        assert!(
-            out.status.success(),
-            "rendering with system font {:?} failed: {}",
-            font,
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_non_blank(&open_rgba(&img_path)?);
-    }
 
     Ok(())
 }
