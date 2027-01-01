@@ -238,6 +238,10 @@ pub struct Config {
     #[structopt(long, value_name = "WINDOW_TITLE")]
     pub window_title: Option<String>,
 
+    /// Center the title across the window.
+    #[structopt(long)]
+    pub center_title: bool,
+
     /// Hide the line number.
     #[structopt(long)]
     pub no_line_number: bool,
@@ -404,6 +408,7 @@ impl Config {
         let (offset, highlights) = self.line_numbers();
         let formatter = ImageFormatterBuilder::new()
             .line_pad(self.line_pad)
+            .center_title(self.center_title)
             .window_controls(!self.no_window_controls)
             .window_title(self.window_title.clone())
             .line_number(!self.no_line_number)

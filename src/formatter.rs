@@ -31,6 +31,7 @@ struct Options {
     highlight_lines: Vec<u32>,
     window_controls: bool,
     window_title: Option<String>,
+    center_title: bool,
     round_corner: bool,
     shadow_adder: Option<ShadowAdder>,
     tab_width: u8,
@@ -47,6 +48,7 @@ impl Default for Options {
             highlight_lines: Vec::new(),
             window_controls: true,
             window_title: None,
+            center_title: false,
             round_corner: true,
             shadow_adder: None,
             tab_width: 4,
@@ -110,6 +112,12 @@ impl ImageFormatterBuilder {
     /// Set the window title.
     pub fn window_title(mut self, title: Option<String>) -> Self {
         self.options.window_title = title;
+        self
+    }
+
+    /// Center the title across the window. By default, the title is left-aligned.
+    pub fn center_title(mut self, center: bool) -> Self {
+        self.options.center_title = center;
         self
     }
 
@@ -283,23 +291,29 @@ impl ImageFormatter {
             };
             font.layout(&[(bold, title)], &tab)
         });
-        let title_x = if options.window_controls {
+        let mut title_x = if options.window_controls {
             CONTROLS_WIDTH + 2 * TITLE_PAD
         } else {
             TITLE_PAD
         };
         let mut bar_height = if options.window_controls { 40 } else { 0 };
-        let mut content_width = left + width(&rows);
+        let mut width = (left + width(&rows) + options.code_pad_right).max(150);
         if let Some(line) = &title {
             bar_height = 40.max((line.max_ascent + line.max_descent).ceil() as u32);
-            content_width = content_width.max(title_x + line.w.ceil() as u32 + TITLE_PAD);
+            let title_width = line.w.ceil() as u32;
+            if options.center_title {
+                // Reserve the controls' space on both sides of the title.
+                width = width.max(2 * title_x + title_width);
+                title_x = (width - title_width) / 2;
+            } else {
+                width = width.max(title_x + title_width + TITLE_PAD + options.code_pad_right);
+            }
         }
         let top = if bar_height == 0 {
             CODE_PAD
         } else {
             TITLE_PAD + bar_height + 20
         };
-        let width = (content_width + options.code_pad_right).max(150);
         let height = top + row * rows.len().max(1) as u32 + CODE_PAD;
         let mut image = RgbaImage::from_pixel(width, height, background);
 
@@ -482,6 +496,23 @@ mod tests {
                 text
             );
         }
+    }
+
+    #[test]
+    fn centered_title_stays_clear_of_window_controls() {
+        let titled = || {
+            plain()
+                .window_controls(true)
+                .window_title(Some("Title".into()))
+        };
+        let left = render(titled(), &[]);
+        let centered = render(titled().center_title(true), &[]);
+        // A narrow window grows to the right without moving the title over the controls.
+        assert_eq!(centered.width(), left.width() + CONTROLS_WIDTH + TITLE_PAD);
+        assert_eq!(
+            image::imageops::crop_imm(&centered, 0, 0, left.width(), left.height()).to_image(),
+            left
+        );
     }
 
     #[test]

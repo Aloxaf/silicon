@@ -124,7 +124,7 @@ The color can be `#RGB[A]` or `#RRGGBB[AA]`
 silicon ./target/test.rs -o test.png --background '#fff0'
 ```
 
-Show window title
+Show a window title. Add `--center-title` to center it across the window.
 
 ```bash
 silicon ./target/test.rs -o test.png --window-title "target/test.rs"
