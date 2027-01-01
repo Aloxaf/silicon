@@ -8,6 +8,10 @@ links and use that version's entries for the GitHub release notes. -->
 
 ### Fixed
 
+- CSS generic font families (`monospace`, `serif`, `sans-serif`, `cursive`,
+  `fantasy`) now resolve properly instead of failing to load, honoring
+  Fontconfig rules via `fc-match` on Unix systems with a pure-Rust fallback.
+  ([#297](https://github.com/Aloxaf/silicon/pull/297))
 - `--highlight-lines` now darkens the highlight on light themes such as `GitHub`
   instead of saturating to white. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 - Outdated syntax/theme caches missing `Plain Text` now warn and fall back to
