@@ -269,3 +269,68 @@ fn wrapped_rtl_clusters_stay_inside_their_rows() {
         }
     }
 }
+
+#[test]
+fn generic_families_resolve_from_database_or_fall_back_to_bundled_hack() {
+    static CONFIGURED: LazyLock<Database> = LazyLock::new(|| {
+        let mut db = Database::new();
+        for data in [
+            include_bytes!("../../tests/fonts/SiliconText.ttf").as_slice(),
+            include_bytes!("../../tests/fonts/SiliconColor.ttf"),
+        ] {
+            db.load_font_source(fontdb::Source::Binary(Arc::new(data)));
+        }
+        db.set_monospace_family("Silicon Text");
+        db.set_serif_family("Silicon Color");
+        db
+    });
+    let mut configured =
+        FontCollection::from_database(&CONFIGURED, &[("MONOSPACE", 24.0), ("Serif", 30.0)])
+            .unwrap();
+    let line = configured.layout(&[(Token::default(), "AB")], " ");
+    let sizes: Vec<_> = line.glyphs.iter().map(|g| g.font_size).collect();
+    assert_eq!(sizes, [24.0, 30.0]);
+    assert_eq!(
+        configured
+            .system
+            .db()
+            .face(line.glyphs[0].font_id)
+            .unwrap()
+            .families[0]
+            .0,
+        "Silicon Text"
+    );
+    assert_eq!(
+        configured
+            .system
+            .db()
+            .face(line.glyphs[1].font_id)
+            .unwrap()
+            .families[0]
+            .0,
+        "Silicon Color"
+    );
+
+    static MINIMAL: LazyLock<Database> = LazyLock::new(Database::new);
+    let mut fallback = FontCollection::from_database(&MINIMAL, &[("monospace", 22.0)]).unwrap();
+    let line = fallback.layout(&[(Token::default(), "A")], " ");
+    assert_eq!(line.glyphs[0].font_size, 22.0);
+    assert_eq!(
+        fallback
+            .system
+            .db()
+            .face(line.glyphs[0].font_id)
+            .unwrap()
+            .families[0]
+            .0,
+        "Hack"
+    );
+    assert!(matches!(
+        FontCollection::from_database(&MINIMAL, &[("serif", 22.0)]),
+        Err(FontError::NoUsableFonts)
+    ));
+    assert!(matches!(
+        FontCollection::from_database(&MINIMAL, &[("__silicon_unknown_font__", 22.0)]),
+        Err(FontError::NoUsableFonts)
+    ));
+}
