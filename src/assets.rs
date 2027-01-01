@@ -37,9 +37,7 @@ impl HighlightingAssets {
         let cache_dir = directories::cache_dir()
             .ok_or_else(|| anyhow!("Could not determine cache directory"))?;
         let syntax_set = dumps::from_dump_file(cache_dir.join("syntaxes.bin"))?;
-        let cached_themes: ThemeSet = dumps::from_dump_file(cache_dir.join("themes.bin"))?;
-        let mut theme_set: ThemeSet = dumps::from_binary(DEFAULT_THEMESET);
-        theme_set.themes.extend(cached_themes.themes);
+        let theme_set = dumps::from_dump_file(cache_dir.join("themes.bin"))?;
         Ok(Self {
             syntax_set,
             theme_set,

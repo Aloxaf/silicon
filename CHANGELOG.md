@@ -14,8 +14,8 @@ links and use that version's entries for the GitHub release notes. -->
   ([#297](https://github.com/Aloxaf/silicon/pull/297))
 - `--highlight-lines` now darkens the highlight on light themes such as `GitHub`
   instead of saturating to white. ([#299](https://github.com/Aloxaf/silicon/pull/299))
-- Older caches keep their custom syntaxes and themes while built-in resources
-  supply missing plain-text support and themes. ([#299](https://github.com/Aloxaf/silicon/pull/299))
+- Plain-text rendering works with older caches that lack a plain-text syntax,
+  while preserving cached custom syntaxes and themes. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 - Saving to an unsupported image format no longer truncates an existing output
   file, and write errors are no longer silently ignored when saving images. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 - Empty color values (such as `--background ""`) now return an error instead of

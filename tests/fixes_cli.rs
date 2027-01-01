@@ -88,7 +88,7 @@ fn highlight_lines_are_visible_on_light_and_dark_themes() {
 }
 
 #[test]
-fn cache_without_plain_text_keeps_custom_assets_and_uses_built_in_fallbacks() {
+fn cache_without_plain_text_keeps_custom_highlighting_and_falls_back_to_plain_text() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("cache");
     fs::create_dir_all(cache.join("syntaxes")).unwrap();
@@ -99,21 +99,19 @@ fn cache_without_plain_text_keeps_custom_assets_and_uses_built_in_fallbacks() {
          scope: source.cacheprobe\ncontexts:\n  main:\n    - match: PROBE\n      scope: keyword.control.cacheprobe\n",
     )
     .unwrap();
-    for name in ["CacheProbe", "GitHub"] {
-        fs::write(
-            cache.join("themes").join(format!("{name}.tmTheme")),
-            r##"<plist><dict><key>settings</key><array>
-                <dict><key>settings</key><dict>
-                    <key>background</key><string>#123456</string>
-                    <key>foreground</key><string>#ffffff</string>
-                </dict></dict>
-                <dict><key>scope</key><string>keyword.control.cacheprobe</string>
-                    <key>settings</key><dict><key>foreground</key><string>#ff0000</string></dict>
-                </dict>
-            </array></dict></plist>"##,
-        )
-        .unwrap();
-    }
+    fs::write(
+        cache.join("themes/CacheProbe.tmTheme"),
+        r##"<plist><dict><key>settings</key><array>
+            <dict><key>settings</key><dict>
+                <key>background</key><string>#123456</string>
+                <key>foreground</key><string>#ffffff</string>
+            </dict></dict>
+            <dict><key>scope</key><string>keyword.control.cacheprobe</string>
+                <key>settings</key><dict><key>foreground</key><string>#ff0000</string></dict>
+            </dict>
+        </array></dict></plist>"##,
+    )
+    .unwrap();
     let mut assets = silicon::assets::HighlightingAssets {
         syntax_set: SyntaxSet::new(),
         theme_set: ThemeSet::new(),
@@ -121,41 +119,33 @@ fn cache_without_plain_text_keeps_custom_assets_and_uses_built_in_fallbacks() {
     assets.add_from_folder(&cache).unwrap();
     assets.dump_to_file(&cache).unwrap();
 
-    let code = "#!/bin/bash\nPROBE\n";
-    let note = dir.path().join("note.txt");
-    fs::write(&note, code).unwrap();
     let out_path = dir.path().join("rendered.png");
-    let render = |args: &str, file: Option<&Path>, code: &str| {
-        let mut cmd = silicon_in(dir.path());
-        cmd.args(cli_args(args)).args(file).arg("-o").arg(&out_path);
-        let output = run_with_stdin(&mut cmd, code);
+    let render = |args: &str, filename: &str, code: &str| {
+        let input = dir.path().join(filename);
+        fs::write(&input, code).unwrap();
+        let output = silicon_in(dir.path())
+            .args(cli_args("--theme CacheProbe"))
+            .args(cli_args(args))
+            .arg(&input)
+            .arg("-o")
+            .arg(&out_path)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
-            "{args}: {}",
+            "{filename} {args}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         image::open(&out_path).unwrap().to_rgba8()
     };
-    let custom = render("-l cacheprobe --theme CacheProbe", None, code);
-    let plain = render("-l plain --theme CacheProbe", None, code);
-    assert_ne!(custom, plain);
-    assert_eq!(custom, render("--theme CacheProbe", None, code));
-    assert_eq!(plain, render("--theme CacheProbe", Some(&note), code));
-    assert_eq!(custom, render("-l cacheprobe --theme GitHub", None, code));
-    assert_eq!(
-        render("-l plain --theme CacheProbe", None, "PROBE\n"),
-        render("--theme CacheProbe", None, "PROBE\n")
-    );
-    render("-l plain --theme 'Catppuccin Mocha'", None, code);
+    let code = "#!/bin/bash\nPROBE\n";
+    let custom = render("-l cacheprobe", "script.txt", code);
+    assert_eq!(custom, render("", "script.txt", code));
+    assert_ne!(custom, render("-l plain", "script.txt", code));
 
-    let list = silicon_in(dir.path())
-        .arg("--list-themes")
-        .output()
-        .unwrap();
-    assert!(list.status.success());
-    let stdout = String::from_utf8_lossy(&list.stdout);
-    for theme in ["CacheProbe", "Catppuccin Mocha"] {
-        assert!(stdout.lines().any(|name| name == theme), "{}", stdout);
+    let plain = render("-l plain", "note.txt", "PROBE\n");
+    for name in ["note.txt", "note.unknown"] {
+        assert_eq!(plain, render("", name, "PROBE\n"));
     }
 }
 

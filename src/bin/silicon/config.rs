@@ -333,23 +333,13 @@ fn resolve_syntax<'a>(
         }
         None => {
             // Follow syntect's filename, extension, first-line order without reopening the file.
-            let filename = path.and_then(Path::file_name);
-            let extension = path.and_then(Path::extension);
             let by_extension = |name: &OsStr| ps.find_syntax_by_extension(name.to_str()?);
-            let syntax = filename
+            let syntax = path
+                .and_then(Path::file_name)
                 .and_then(by_extension)
-                .or_else(|| extension.and_then(by_extension));
-            // Older caches may lack the built-in association for .txt files.
-            let is_txt = extension
-                .or(filename)
-                .and_then(OsStr::to_str)
-                .is_some_and(|name| name.eq_ignore_ascii_case("txt"));
-            if syntax.is_some() || is_txt {
-                (syntax, false)
-            } else {
-                let syntax = ps.find_syntax_by_first_line(code.lines().next().unwrap_or_default());
-                (syntax, syntax.is_none())
-            }
+                .or_else(|| path.and_then(Path::extension).and_then(by_extension))
+                .or_else(|| ps.find_syntax_by_first_line(code.lines().next().unwrap_or_default()));
+            (syntax, syntax.is_none())
         }
     };
 
