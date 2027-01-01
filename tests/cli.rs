@@ -112,6 +112,26 @@ fn assert_non_blank(img: &RgbaImage) {
 }
 
 #[test]
+fn center_title_includes_right_padding() -> anyhow::Result<()> {
+    let env = TestEnv::new()?;
+    // A blank line leaves only the title visible.
+    let (out, path) = env.render(
+        "centered.png",
+        "-l rs --pad-horiz 0 --pad-vert 0 --no-round-corner --no-window-controls \
+         --no-line-number --code-pad-right 400 --window-title HHHH --center-title",
+        "\n",
+    )?;
+    assert_success(&out);
+    let image = open_rgba(&path)?;
+    let mut ink = (0..image.width())
+        .filter(|&x| (0..image.height()).any(|y| image.get_pixel(x, y) != image.get_pixel(0, 0)));
+    let left = ink.next().unwrap();
+    let right = image.width() - 1 - ink.next_back().unwrap();
+    assert!(left.abs_diff(right) <= 2);
+    Ok(())
+}
+
+#[test]
 fn stdin_renders_code_and_warns_when_language_detection_falls_back() -> anyhow::Result<()> {
     let env = TestEnv::new()?;
 

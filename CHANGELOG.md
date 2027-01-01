@@ -6,6 +6,11 @@
 At release time, move the entries under a dated version, update the comparison
 links and use that version's entries for the GitHub release notes. -->
 
+### Added
+
+- `--center-title` centers the window title, leaving room for the window
+  controls on the left. ([#271](https://github.com/Aloxaf/silicon/issues/271))
+
 ### Fixed
 
 - CSS generic font families (`monospace`, `serif`, `sans-serif`, `cursive`,
