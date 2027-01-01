@@ -190,6 +190,20 @@ fn terminal_color(color: Color, default: u8) -> Color {
     Color { r, g, b, a }
 }
 
+fn highlight_color(background: image::Rgba<u8>) -> image::Rgba<u8> {
+    let [r, g, b, a] = background.0;
+    // Use Rec. 601 perceived luminance so light themes darken and dark themes brighten.
+    let is_light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000;
+    let adjust = |channel: u8| {
+        if is_light {
+            channel.saturating_sub(40)
+        } else {
+            channel.saturating_add(40)
+        }
+    };
+    image::Rgba([adjust(r), adjust(g), adjust(b), a])
+}
+
 impl ImageFormatter {
     /// Format highlighted lines into an RGBA image.
     pub fn format(&mut self, v: &[Vec<(Style, &str)>], theme: &Theme) -> RgbaImage {
@@ -290,11 +304,7 @@ impl ImageFormatter {
         let mut image = RgbaImage::from_pixel(width, height, background);
 
         if !options.highlight_lines.is_empty() {
-            let mut color = background;
-            for channel in &mut color.0 {
-                *channel = channel.saturating_add(40);
-            }
-            let highlight = RgbaImage::from_pixel(width, row, color);
+            let highlight = RgbaImage::from_pixel(width, row, highlight_color(background));
             for &n in &options.highlight_lines {
                 if (1..=lines.len() as u32).contains(&n) {
                     for i in lines[n as usize - 1].clone() {
@@ -495,5 +505,44 @@ mod tests {
             .collect();
         assert!(ink[0] > 0);
         assert!(ink.windows(2).any(|rows| rows[1] - rows[0] > 96));
+    }
+
+    #[test]
+    fn highlight_lines_are_visible_on_light_and_dark_themes() {
+        let themes = crate::assets::HighlightingAssets::from_bundled().theme_set;
+        let code = [
+            vec![(Style::default(), "first")],
+            vec![(Style::default(), "second")],
+        ];
+
+        for (name, expect_darker) in [("GitHub", true), ("Dracula", false)] {
+            let theme = &themes.themes[name];
+            let base = plain().build().unwrap().format(&code, theme);
+            let highlighted = plain()
+                .highlight_lines(vec![1])
+                .build()
+                .unwrap()
+                .format(&code, theme);
+
+            assert_ne!(highlighted, base, "{}", name);
+            let bg = base.get_pixel(0, CODE_PAD);
+            let hl = highlighted.get_pixel(0, CODE_PAD);
+            assert_eq!(hl[3], bg[3], "{} alpha changed", name);
+            if expect_darker {
+                assert!(hl[0] < bg[0], "{} highlight should darken background", name);
+            } else {
+                assert!(
+                    hl[0] > bg[0],
+                    "{} highlight should brighten background",
+                    name
+                );
+            }
+            assert_eq!(
+                highlighted.get_pixel(0, highlighted.height() - CODE_PAD - 1),
+                bg,
+                "{} unhighlighted row changed",
+                name
+            );
+        }
     }
 }

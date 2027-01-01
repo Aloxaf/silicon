@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use crate::directories::PROJECT_DIRS;
-use anyhow::Result;
+use crate::directories;
+use anyhow::{anyhow, Result};
 use syntect::dumps;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
@@ -34,10 +34,13 @@ impl HighlightingAssets {
     }
 
     pub fn from_dump_file() -> Result<Self> {
-        let cache_dir = PROJECT_DIRS.cache_dir();
+        let cache_dir = directories::cache_dir()
+            .ok_or_else(|| anyhow!("Could not determine cache directory"))?;
+        let syntax_set = dumps::from_dump_file(cache_dir.join("syntaxes.bin"))?;
+        let theme_set = dumps::from_dump_file(cache_dir.join("themes.bin"))?;
         Ok(Self {
-            syntax_set: dumps::from_dump_file(cache_dir.join("syntaxes.bin"))?,
-            theme_set: dumps::from_dump_file(cache_dir.join("themes.bin"))?,
+            syntax_set,
+            theme_set,
         })
     }
 

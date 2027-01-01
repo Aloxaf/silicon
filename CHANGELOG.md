@@ -12,6 +12,19 @@ links and use that version's entries for the GitHub release notes. -->
   `fantasy`) now resolve properly instead of failing to load, honoring
   Fontconfig rules via `fc-match` on Unix systems with a pure-Rust fallback.
   ([#297](https://github.com/Aloxaf/silicon/pull/297))
+- `--highlight-lines` now darkens the highlight on light themes such as `GitHub`
+  instead of saturating to white. ([#299](https://github.com/Aloxaf/silicon/pull/299))
+- Plain-text rendering works with older caches that lack a plain-text syntax,
+  while preserving cached custom syntaxes and themes. ([#299](https://github.com/Aloxaf/silicon/pull/299))
+- Saving to an unsupported image format no longer truncates an existing output
+  file, and write errors are no longer silently ignored when saving images. ([#299](https://github.com/Aloxaf/silicon/pull/299))
+- Empty color values (such as `--background ""`) now return an error instead of
+  panicking. ([#299](https://github.com/Aloxaf/silicon/pull/299))
+- Malformed config files now print a warning to stderr instead of being
+  silently ignored. ([#299](https://github.com/Aloxaf/silicon/pull/299))
+- Read-only or unavailable `HOME` environments no longer panic on read-only
+  commands or rendering; cache directories are only created when running
+  `--build-cache`. ([#299](https://github.com/Aloxaf/silicon/pull/299))
 
 ## [0.6.0](https://github.com/Aloxaf/silicon/releases/tag/v0.6.0) - 2026-12-31
 
