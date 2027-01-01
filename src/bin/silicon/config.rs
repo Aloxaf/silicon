@@ -9,10 +9,17 @@ use std::io::{stdin, Read};
 use std::num::ParseIntError;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use structopt::clap::AppSettings::{AllArgsOverrideSelf, ColoredHelp};
 use structopt::StructOpt;
 use syntect::highlighting::{Theme, ThemeSet};
-use syntect::parsing::{SyntaxReference, SyntaxSet};
+use syntect::parsing::{SyntaxReference, SyntaxSet, SyntaxSetBuilder};
+
+static PLAIN_TEXT_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    let mut builder = SyntaxSetBuilder::new();
+    builder.add_plain_text_syntax();
+    builder.build()
+});
 
 pub fn config_file() -> Option<PathBuf> {
     std::env::var_os("SILICON_CONFIG_PATH")
@@ -309,43 +316,56 @@ fn resolve_syntax<'a>(
     language: Option<&str>,
     path: Option<&Path>,
     code: &str,
-) -> Result<(&'a SyntaxReference, bool), Error> {
-    let syntax = match language {
-        Some(language) => ps.find_syntax_by_token(language),
+) -> Result<(&'a SyntaxReference, &'a SyntaxSet, bool), Error> {
+    let (syntax, fell_back) = match language {
+        Some(language) => {
+            let syntax = ps.find_syntax_by_token(language);
+            ensure!(
+                syntax.is_some()
+                    || matches!(
+                        language.to_ascii_lowercase().as_str(),
+                        "txt" | "text" | "plaintext" | "plain" | "plain text"
+                    ),
+                "Unsupported language: {}",
+                language
+            );
+            (syntax, false)
+        }
         None => {
             // Follow syntect's filename, extension, first-line order without reopening the file.
+            let filename = path.and_then(Path::file_name);
+            let extension = path.and_then(Path::extension);
             let by_extension = |name: &OsStr| ps.find_syntax_by_extension(name.to_str()?);
-            path.and_then(Path::file_name)
+            let syntax = filename
                 .and_then(by_extension)
-                .or_else(|| path.and_then(Path::extension).and_then(by_extension))
-                .or_else(|| ps.find_syntax_by_first_line(code.lines().next().unwrap_or_default()))
+                .or_else(|| extension.and_then(by_extension));
+            // Older caches may lack the built-in association for .txt files.
+            let is_txt = extension
+                .or(filename)
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case("txt"));
+            if syntax.is_some() || is_txt {
+                (syntax, false)
+            } else {
+                let syntax = ps.find_syntax_by_first_line(code.lines().next().unwrap_or_default());
+                (syntax, syntax.is_none())
+            }
         }
     };
-    if let Some(syntax) = syntax {
-        return Ok((syntax, false));
-    }
 
-    if let Some(language) = language {
-        ensure!(
-            matches!(
-                language.to_ascii_lowercase().as_str(),
-                "txt" | "text" | "plaintext" | "plain" | "plain text"
-            ),
-            "Unsupported language: {}",
-            language
-        );
+    if let Some(syntax) = syntax.or_else(|| ps.find_syntax_by_name("Plain Text")) {
+        Ok((syntax, ps, fell_back))
+    } else {
+        let ps = &*PLAIN_TEXT_SYNTAXES;
+        Ok((ps.find_syntax_plain_text(), ps, fell_back))
     }
-    let plain_text = ps.find_syntax_by_name("Plain Text").with_context(|| {
-        "Plain Text syntax missing. Run `silicon --build-cache` to rebuild the cache."
-    })?;
-    Ok((plain_text, language.is_none()))
 }
 
 impl Config {
     pub fn get_source_code<'a>(
         &self,
         ps: &'a SyntaxSet,
-    ) -> Result<(&'a SyntaxReference, String), Error> {
+    ) -> Result<(&'a SyntaxReference, &'a SyntaxSet, String), Error> {
         let (code, path) = if self.from_clipboard {
             let mut ctx =
                 Clipboard::new().map_err(|e| format_err!("failed to access clipboard: {}", e))?;
@@ -361,11 +381,11 @@ impl Config {
             (code, None)
         };
 
-        let (syntax, fell_back) = resolve_syntax(ps, self.language.as_deref(), path, &code)?;
+        let (syntax, ps, fell_back) = resolve_syntax(ps, self.language.as_deref(), path, &code)?;
         if fell_back {
             eprintln!("[warning] Failed to detect the language. Falling back to plain text.");
         }
-        Ok((syntax, code))
+        Ok((syntax, ps, code))
     }
 
     pub fn theme(&self, ts: &ThemeSet) -> Result<Theme, Error> {
@@ -487,7 +507,7 @@ mod tests {
     fn explicit_plain_text_overrides_file_detection() {
         let ps = syntaxes();
         for language in ["TXT", "text", "PlainText", "plain", "Plain Text"] {
-            let (syntax, fell_back) =
+            let (syntax, _, fell_back) =
                 resolve_syntax(&ps, Some(language), Some(Path::new("code.rs")), "").unwrap();
             assert_eq!((syntax.name.as_str(), fell_back), ("Plain Text", false));
         }
@@ -510,7 +530,8 @@ mod tests {
             (None, "plain", ("Plain Text", true)),
             (None, "plain\n#!/bin/bash\n", ("Plain Text", true)),
         ] {
-            let (syntax, fell_back) = resolve_syntax(&ps, None, file.map(Path::new), code).unwrap();
+            let (syntax, _, fell_back) =
+                resolve_syntax(&ps, None, file.map(Path::new), code).unwrap();
             assert_eq!((syntax.name.as_str(), fell_back), expected, "{:?}", code);
         }
     }

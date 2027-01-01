@@ -178,14 +178,14 @@ fn run() -> Result<(), Error> {
         return print_lines(ts.themes.keys());
     }
 
-    let (syntax, code) = config.get_source_code(&ps)?;
+    let (syntax, syntax_set, code) = config.get_source_code(&ps)?;
 
     let theme = config.theme(&ts)?;
 
     let mut highlight = snippet::highlight(
         &code,
         HighlightLines::new(syntax, &theme),
-        &ps,
+        syntax_set,
         config.select_lines.as_ref(),
     )?;
     let tab;

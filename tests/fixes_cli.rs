@@ -88,86 +88,75 @@ fn highlight_lines_are_visible_on_light_and_dark_themes() {
 }
 
 #[test]
-fn outdated_cache_warns_and_falls_back_while_valid_cache_is_preserved() {
+fn cache_without_plain_text_keeps_custom_assets_and_uses_built_in_fallbacks() {
     let dir = tempfile::tempdir().unwrap();
-    let old_cache = dir.path().join("old_cache");
-    fs::create_dir_all(&old_cache).unwrap();
-    silicon::assets::HighlightingAssets {
+    let cache = dir.path().join("cache");
+    fs::create_dir_all(cache.join("syntaxes")).unwrap();
+    fs::create_dir_all(cache.join("themes")).unwrap();
+    fs::write(
+        cache.join("syntaxes/CacheProbe.sublime-syntax"),
+        "---\nname: CacheProbe\nfile_extensions: [cacheprobe]\nfirst_line_match: '^#!'\n\
+         scope: source.cacheprobe\ncontexts:\n  main:\n    - match: PROBE\n      scope: keyword.control.cacheprobe\n",
+    )
+    .unwrap();
+    for name in ["CacheProbe", "GitHub"] {
+        fs::write(
+            cache.join("themes").join(format!("{name}.tmTheme")),
+            r##"<plist><dict><key>settings</key><array>
+                <dict><key>settings</key><dict>
+                    <key>background</key><string>#123456</string>
+                    <key>foreground</key><string>#ffffff</string>
+                </dict></dict>
+                <dict><key>scope</key><string>keyword.control.cacheprobe</string>
+                    <key>settings</key><dict><key>foreground</key><string>#ff0000</string></dict>
+                </dict>
+            </array></dict></plist>"##,
+        )
+        .unwrap();
+    }
+    let mut assets = silicon::assets::HighlightingAssets {
         syntax_set: SyntaxSet::new(),
         theme_set: ThemeSet::new(),
-    }
-    .dump_to_file(&old_cache)
-    .unwrap();
+    };
+    assets.add_from_folder(&cache).unwrap();
+    assets.dump_to_file(&cache).unwrap();
 
-    // Plain-text rendering and undetected-language fallback both succeed with a warning.
-    for (name, extra_args) in [("explicit", "-l plain"), ("auto", "")] {
-        let out_path = dir.path().join(format!("{name}.png"));
+    let code = "#!/bin/bash\nPROBE\n";
+    let note = dir.path().join("note.txt");
+    fs::write(&note, code).unwrap();
+    let out_path = dir.path().join("rendered.png");
+    let render = |args: &str, file: Option<&Path>, code: &str| {
         let mut cmd = silicon_in(dir.path());
-        cmd.env("SILICON_CACHE_PATH", &old_cache)
-            .args(cli_args(extra_args))
-            .arg("-o")
-            .arg(&out_path);
-        let output = run_with_stdin(&mut cmd, "plain text line\n");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{}: {}", name, stderr);
+        cmd.args(cli_args(args)).args(file).arg("-o").arg(&out_path);
+        let output = run_with_stdin(&mut cmd, code);
         assert!(
-            stderr.contains("[warning]") && stderr.contains("--build-cache"),
-            "{}: {}",
-            name,
-            stderr
+            output.status.success(),
+            "{args}: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        assert!(image::open(&out_path).is_ok());
-    }
+        image::open(&out_path).unwrap().to_rgba8()
+    };
+    let custom = render("-l cacheprobe --theme CacheProbe", None, code);
+    let plain = render("-l plain --theme CacheProbe", None, code);
+    assert_ne!(custom, plain);
+    assert_eq!(custom, render("--theme CacheProbe", None, code));
+    assert_eq!(plain, render("--theme CacheProbe", Some(&note), code));
+    assert_eq!(custom, render("-l cacheprobe --theme GitHub", None, code));
+    assert_eq!(
+        render("-l plain --theme CacheProbe", None, "PROBE\n"),
+        render("--theme CacheProbe", None, "PROBE\n")
+    );
+    render("-l plain --theme 'Catppuccin Mocha'", None, code);
 
-    // --list-themes also falls back to built-in themes instead of hiding new themes.
     let list = silicon_in(dir.path())
-        .env("SILICON_CACHE_PATH", &old_cache)
         .arg("--list-themes")
         .output()
         .unwrap();
     assert!(list.status.success());
     let stdout = String::from_utf8_lossy(&list.stdout);
-    let stderr = String::from_utf8_lossy(&list.stderr);
-    assert!(stdout.contains("Catppuccin Mocha"), "{}", stdout);
-    assert!(stderr.contains("[warning]"), "{}", stderr);
-
-    // A valid cache built by --build-cache keeps custom themes without warnings.
-    let project = dir.path().join("project");
-    let custom_cache = dir.path().join("custom_cache");
-    fs::create_dir_all(project.join("themes")).unwrap();
-    fs::write(
-        project.join("themes/CustomFixTest.tmTheme"),
-        "<plist><dict><key>name</key><string>CustomFixTest</string>
-        <key>settings</key><array><dict><key>settings</key><dict/></dict></array>
-        </dict></plist>",
-    )
-    .unwrap();
-    let build = silicon_in(dir.path())
-        .current_dir(&project)
-        .env("SILICON_CACHE_PATH", &custom_cache)
-        .arg("--build-cache")
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-
-    let list_custom = silicon_in(dir.path())
-        .env("SILICON_CACHE_PATH", &custom_cache)
-        .arg("--list-themes")
-        .output()
-        .unwrap();
-    assert!(list_custom.status.success());
-    let custom_stdout = String::from_utf8_lossy(&list_custom.stdout);
-    let custom_stderr = String::from_utf8_lossy(&list_custom.stderr);
-    assert!(custom_stdout.contains("CustomFixTest"), "{}", custom_stdout);
-    assert!(
-        custom_stderr.is_empty(),
-        "unexpected stderr: {}",
-        custom_stderr
-    );
+    for theme in ["CacheProbe", "Catppuccin Mocha"] {
+        assert!(stdout.lines().any(|name| name == theme), "{}", stdout);
+    }
 }
 
 #[test]
